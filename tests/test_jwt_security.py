@@ -22,12 +22,17 @@ def test_access_token_claims_and_decode():
     assert isinstance(payload["exp"], int)
     assert decode_access_token(token, SECRET) == 7
 
+def make_token_with_invalid_signature() -> str:
+    token = create_access_token(7, SECRET, timedelta(minutes=30))
+    header_and_payload, signature = token.rsplit(".", 1)
 
+    replacement = "B" if signature[0] == "A" else "A"
+    return f"{header_and_payload}.{replacement}{signature[1:]}"
 @pytest.mark.parametrize(
     "token_factory",
     [
         lambda: create_access_token(7, SECRET, timedelta(seconds=-1)),
-        lambda: create_access_token(7, SECRET, timedelta(minutes=30))[:-1] + "x",
+        make_token_with_invalid_signature,
         lambda: jwt.encode(
             {"sub": "7", "iat": 1, "exp": 9999999999},
             "wrong-secret",
