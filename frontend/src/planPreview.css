@@ -1,0 +1,35 @@
+.plan-preview-page { max-width: 960px; margin: 0 auto; padding: 28px 20px 64px; }
+.plan-preview-page > nav { display: flex; justify-content: space-between; gap: 16px; margin-bottom: 28px; }
+.plan-preview-page a { color: #28664e; text-underline-offset: 4px; }
+.plan-preview { display: grid; gap: 20px; min-width: 0; }
+.plan-preview-header { display: flex; align-items: center; justify-content: space-between; gap: 20px; }
+.plan-preview h1 { font-size: clamp(24px, 4vw, 32px); margin: 6px 0; }
+.plan-preview-summary { padding: 22px; }
+.plan-preview-summary p { line-height: 1.7; }
+.plan-preview-tasks { list-style: none; margin: 0; padding: 0; display: grid; gap: 14px; }
+.plan-preview-tasks > li { padding: 22px; overflow-wrap: anywhere; }
+.plan-preview-tasks h2 { font-size: 19px; margin: 10px 0; }
+.plan-preview-tasks p, .plan-preview-tasks li { line-height: 1.7; }
+.plan-preview-task-meta { font-size: 13px; color: #64746c; }
+.plan-preview details { margin-top: 14px; }
+.plan-preview summary { cursor: pointer; color: #28664e; }
+.plan-preview-notice { padding: 14px 18px; border-radius: 16px; background: #e7f1e9; color: #23563d; }
+.plan-preview > .primary-button { justify-self: start; }
+.project-plan-panel { display: grid; gap: 22px; min-width: 0; }
+.project-plan-panel > p { margin: 0; line-height: 1.7; overflow-wrap: anywhere; }
+.plan-generation-form { display: grid; gap: 14px; padding: 24px; }
+.plan-generation-form h3, .plan-generation-form p { margin: 0; line-height: 1.7; }
+.plan-generation-form label { display: grid; gap: 8px; font-weight: 600; }
+.plan-generation-form select, .plan-generation-form textarea { width: 100%; min-width: 0; box-sizing: border-box; padding: 12px 14px; border: 1px solid #d8e1d7; border-radius: 12px; background: #fffdf8; color: #263e32; font: inherit; }
+.plan-generation-form textarea { resize: vertical; min-height: 100px; }
+.plan-generation-form :is(select, textarea, button):focus-visible { outline: 3px solid #83b998; outline-offset: 3px; }
+.plan-generation-form > button { justify-self: start; }
+.plan-generation-form :disabled { opacity: .65; cursor: not-allowed; }
+@media (max-width: 600px) {
+  .plan-preview-page { padding: 18px 14px 40px; }
+  .plan-preview-header { align-items: flex-start; flex-direction: column; gap: 12px; }
+  .plan-preview-tasks > li, .plan-preview-summary { padding: 17px; }
+  .plan-preview > .primary-button { width: 100%; }
+  .plan-generation-form { padding: 17px; }
+  .plan-generation-form > button { width: 100%; }
+}

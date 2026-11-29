@@ -15,14 +15,15 @@ from app.routers.debug import router as debug_router
 from app.routers.evidence import router as evidence_router
 from app.routers.health import router as health_router
 from app.routers.items import router as items_router
+from app.routers.knowledge_nodes import router as knowledge_nodes_router
 from app.routers.materials import router as materials_router
+from app.routers.plan_lifecycle import router as plan_lifecycle_router
+from app.routers.project_materials import router as project_materials_router
 from app.routers.projects import router as projects_router
 from app.routers.rq_tasks import router as rq_tasks_router
 from app.routers.tasks import router as tasks_router
 from app.routers.today_tasks import router as today_tasks_router
 from app.routers.users import router as users_router
-from app.routers.project_materials import router as project_materials_router
-from app.routers.knowledge_nodes import router as knowledge_nodes_router
 
 logging.basicConfig(
     level=logging.INFO,
@@ -31,12 +32,7 @@ logging.basicConfig(
 )
 
 logger = logging.getLogger("app.access")
-
-app = FastAPI(
-    title=settings.app_name,
-    version=settings.app_version,
-)
-
+app = FastAPI(title=settings.app_name, version=settings.app_version)
 app.state.limiter = limiter
 app.add_exception_handler(
     RateLimitExceeded,
@@ -55,12 +51,8 @@ async def access_log_middleware(request: Request, call_next):
     response.headers["X-Request-ID"] = request_id
     logger.info(
         "[Day084][%s] %s %s -> %s (%.2f ms) client=%s",
-        request_id,
-        request.method,
-        request.url.path,
-        response.status_code,
-        elapsed_ms,
-        request.client.host if request.client else "-",
+        request_id, request.method, request.url.path, response.status_code,
+        elapsed_ms, request.client.host if request.client else "-",
     )
     return response
 
@@ -89,3 +81,4 @@ app.include_router(chat_router)
 app.include_router(auth_router)
 app.include_router(project_materials_router)
 app.include_router(knowledge_nodes_router)
+app.include_router(plan_lifecycle_router)

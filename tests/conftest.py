@@ -53,3 +53,15 @@ def configured_auth(monkeypatch):
         settings, "jwt_secret_key", "day119-test-jwt-secret-32-chars-long"
     )
     monkeypatch.setattr(settings, "jwt_access_token_expire_minutes", 30)
+
+
+@pytest.fixture(autouse=True)
+def disable_automatic_model_dispatch(monkeypatch):
+    # Existing material tests must never enqueue paid model work.
+    from app.services import plan_lifecycle_service, project_material_service
+    from app.tasks import material_jobs
+
+    monkeypatch.setattr(project_material_service, "_auto_generate", lambda *args: None)
+    monkeypatch.setattr(material_jobs, "_auto_generate", lambda *args: None)
+    # Domain tests assume an idle queue. Queue tests restore the real check with fake Redis.
+    monkeypatch.setattr(plan_lifecycle_service, "_check_generation_idle", lambda project_id: None)

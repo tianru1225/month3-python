@@ -13,6 +13,7 @@ from app.repositories.project_material_repository import list_active_materials
 from app.repositories.project_material_repository import unbind
 from app.repositories.project_repository import get_project_by_id_and_user
 from app.schemas.project_material import ProjectMaterialResponse
+from app.services.plan_generation_jobs import try_auto_generate as _auto_generate
 
 
 def _project_not_found() -> HTTPException:
@@ -77,16 +78,14 @@ def bind_material_or_raise(
         material_id=material_id,
     )
     if existing is not None:
+        db.rollback()
+        _auto_generate(project_id, user_id)
         return existing, False
 
-    return (
-        create_binding(
-            db,
-            project_id=project_id,
-            material_id=material_id,
-        ),
-        True,
-    )
+    binding = create_binding(db, project_id=project_id, material_id=material_id)
+    db.rollback()
+    _auto_generate(project_id, user_id)
+    return binding, True
 
 
 def list_project_materials_or_raise(

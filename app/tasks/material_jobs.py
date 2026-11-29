@@ -2,6 +2,7 @@ from app.db.session import SessionLocal
 from app.models.material import ParseStatus
 from app.repositories.material_repository import lock_material
 from app.services.material_service import process_material
+from app.services.plan_generation_jobs import auto_generate_for_material as _auto_generate
 
 
 def parse_material_job(material_id: int, job_id: str) -> str:
@@ -16,4 +17,7 @@ def parse_material_job(material_id: int, job_id: str) -> str:
         if material.parse_status != ParseStatus.QUEUED.value:
             return f"ignored:{material.parse_status.lower()}"
         process_material(db, material)
-        return material.parse_status
+        result = material.parse_status
+    if result == ParseStatus.READY.value:
+        _auto_generate(material_id)
+    return result

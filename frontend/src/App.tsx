@@ -36,6 +36,8 @@ import type { EvidenceSubmission } from "./learningTasks";
 import LearningChat from "./LearningChat";
 import ProjectMaterials from "./ProjectMaterials";
 import MaterialManager from "./MaterialManager";
+import ProjectPlanPanel from "./ProjectPlanPanel";
+import { useProjectPlan } from "./useProjectPlan";
 import "./projectManagement.css";
 import { createActivitySession, createTaskSession, readTaskArchive, taskDisplayId, taskKey } from "./taskSessions";
 import type { SessionUpdate, TaskSource } from "./taskSessions";
@@ -43,19 +45,21 @@ import ReviewPage, { AdjustmentNotice } from "./ReviewPage";
 import { activityGroup, knowledgeNodes, knowledgeState } from "./reviewLearning";
 import type { LearningActivity } from "./reviewLearning";
 
-type ViewKey = "overview" | "projects" | "progress";
+type ViewKey = "overview" | "projects" | "plan" | "progress";
 type ProgressTab = "tasks" | "review";
 type Notice = { tone: "success" | "error" | "info"; text: string };
 
 const viewLabels: Record<ViewKey, string> = {
   overview: "今日学习",
   projects: "学习项目",
+  plan: "计划预览",
   progress: "学习进度",
 };
 
 const viewIcons: Record<ViewKey, ReactNode> = {
   overview: <LayoutDashboard size={18} />,
   projects: <FolderKanban size={18} />,
+  plan: <ClipboardCheck size={18} />,
   progress: <ClipboardCheck size={18} />,
 };
 
@@ -65,7 +69,7 @@ function navigationFromLocation(): { view: ViewKey; progressTab: ProgressTab } {
   // 保留旧链接，让已有的任务与复习入口进入合并后的对应视图。
   if (value === "tasks" || value === "review") return { view: "progress", progressTab: value };
   return {
-    view: value === "projects" || value === "progress" ? value : "overview",
+    view: value === "projects" || value === "plan" || value === "progress" ? value : "overview",
     progressTab: params.get("tab") === "review" ? "review" : "tasks",
   };
 }
@@ -224,12 +228,12 @@ function Console({ user, token, onLogout }: { user: User; token: string; onLogou
   const [projects, setProjects] = useState<Project[]>([]);
   const [projectId, setProjectId] = useState<number | null>(null);
   const [tasks, setTasks] = useState<Task[]>([]);
-  const planStorageKey = `learning.plan-versions.${user.id}`;
-  const [planIds, setPlanIds] = useState<Record<string, string>>(() => {
-    try { return JSON.parse(localStorage.getItem(planStorageKey) || "{}"); }
-    catch { return {}; }
-  });
-  const planId = projectId ? planIds[projectId] || "" : "";
+  const projectPlan = useProjectPlan(token, projectId);
+  const [exampleScope, setExampleScope] = useState("");
+  const exampleMode = exampleScope === `${user.id}:${projectId}`;
+  const discovered = projectPlan.data?.preview;
+  const planId = !exampleMode && discovered?.plan.locked_at ? String(discovered.plan.id) : "";
+  useEffect(() => setExampleScope(""), [projectId]);
   const [targetDate, setTargetDate] = useState(localDate);
   const [selectedTask, setSelectedTask] = useState<Task | null>(null);
   const [notice, setNotice] = useState<Notice | null>(null);
@@ -300,20 +304,20 @@ function Console({ user, token, onLogout }: { user: User; token: string; onLogou
     setTaskError("");
     if (!projectId || !planId || deletingProjectId === projectId) { setTaskLoading(false); return; }
     const controller = new AbortController();
+    const timeout = window.setTimeout(() => controller.abort(), 15_000);
     setTaskLoading(true);
     void getJson<TodayTasks>(`/projects/${projectId}/plans/${planId}/today-tasks?target_date=${targetDate}`, token, controller.signal)
-      .then((response) => { if (active && !deleteRequest.current) setTasks(response.tasks); })
+      .then((response) => {
+        if (response.project_id !== projectId || String(response.plan_id) !== planId || response.target_date !== targetDate || response.tasks.some(task => String(task.plan_id) !== planId)) throw new Error("任务响应与当前项目不匹配");
+        if (active && !deleteRequest.current) setTasks(response.tasks);
+      })
       .catch((error) => { if (active && !deleteRequest.current) setTaskError(errorText(error)); })
-      .finally(() => { if (active && !deleteRequest.current) setTaskLoading(false); });
-    return () => { active = false; controller.abort(); };
+      .finally(() => { window.clearTimeout(timeout); if (active && !deleteRequest.current) setTaskLoading(false); });
+    return () => { active = false; window.clearTimeout(timeout); controller.abort(); };
   }, [projectId, planId, targetDate, token, taskRefresh, deletingProjectId]);
 
   const setPlanId = (value: string) => {
-    if (!projectId) return;
-    const next = { ...planIds, [projectId]: value.trim() };
-    setPlanIds(next);
-    try { localStorage.setItem(planStorageKey, JSON.stringify(next)); }
-    catch { setNotice({ tone: "error", text: "浏览器无法保存计划设置，刷新后需要重新选择。" }); }
+    setExampleScope(value ? "" : `${user.id}:${projectId}`);
     loadTasks();
   };
 
@@ -326,6 +330,8 @@ function Console({ user, token, onLogout }: { user: User; token: string; onLogou
 
   const navigate = (next: ViewKey, tab: ProgressTab = "tasks") => {
     setSidebarOpen(false);
+    setSelectedTask(null);
+    if (next === "plan") void projectPlan.refresh();
     moveTo(`/app?view=${next}${next === "progress" ? `&tab=${tab}` : ""}`);
     window.scrollTo(0, 0);
   };
@@ -356,13 +362,8 @@ function Console({ user, token, onLogout }: { user: User; token: string; onLogou
       const remaining = projects.filter((item) => item.id !== project.id);
       setProjects(remaining);
       setProjectId((current) => current === project.id ? remaining[0]?.id || null : current);
-      const nextPlans = { ...planIds };
-      delete nextPlans[project.id];
-      setPlanIds(nextPlans);
-      let cacheWarning = "";
-      try { localStorage.setItem(planStorageKey, JSON.stringify(nextPlans)); }
-      catch { cacheWarning = " 本机计划设置清理失败；项目是否可见仍以服务器为准。"; }
-      setNotice({ tone: "success", text: "项目已从工作区删除，后台历史和资料保留。" + cacheWarning });
+      setExampleScope("");
+      setNotice({ tone: "success", text: "项目已从工作区删除，后台历史和资料保留。" });
       workspaceHeading.current?.focus();
     } catch (error) {
       if (alive.current) setNotice({
@@ -381,6 +382,7 @@ function Console({ user, token, onLogout }: { user: User; token: string; onLogou
 
   const refresh = async () => {
     await loadProjects();
+    void projectPlan.refresh();
     loadTasks();
   };
 
@@ -400,20 +402,33 @@ function Console({ user, token, onLogout }: { user: User; token: string; onLogou
         <header className="console-topbar"><button className="mobile-menu" type="button" onClick={() => setSidebarOpen(true)}><Menu size={20} /></button><div><p className="kicker">{viewLabels[view]}</p><h1 ref={workspaceHeading} tabIndex={-1}>{selectedProject ? selectedProject.name : "你的学习工作台"}</h1></div><div className="topbar-actions"><select disabled={deletingProjectId !== null} aria-label="选择学习项目" value={projectId || ""} onChange={(event) => setProjectId(event.target.value ? Number(event.target.value) : null)}><option value="">选择项目</option>{projects.map((project) => <option key={project.id} value={project.id}>{project.name}</option>)}</select><button className="icon-button" type="button" disabled={loading || deletingProjectId !== null} onClick={() => void refresh()} title="刷新"><RefreshCw size={18} /></button><button className="text-button logout-desktop" type="button" onClick={onLogout}><LogOut size={16} />退出</button></div></header>
         {notice && <div className={`notice ${notice.tone}`} role="status">{notice.tone === "error" ? <CircleAlert size={17} /> : <CheckCircle2 size={17} />}<span>{notice.text}</span><button type="button" onClick={() => setNotice(null)}><X size={15} /></button></div>}
         <div className="page-content">
-          <div hidden={view === "projects"}>
+          <div hidden={view === "projects" || view === "plan"}>
             {deletingProjectId !== null && deletingProjectId === projectId
               ? <p role="status">正在删除当前项目，学习会话已暂停…</p>
               : selectedProject
-                ? <LearningWorkspace key={`${user.id}:${projectId}`} view={view} progressTab={progressTab} onNavigate={navigate} token={token} scope={`${user.id}.${projectId}`} projectId={projectId} today={targetDate} planId={planId} onPlanChange={setPlanId} tasks={tasks} loading={loading || taskLoading} error={taskError} onEvidence={setSelectedTask} />
+                ? (exampleMode || (planId && !projectPlan.error)
+                  ? <LearningWorkspace key={`${user.id}:${projectId}:${exampleMode ? "example" : "real"}`} view={view} progressTab={progressTab} onNavigate={navigate} token={token} scope={`${user.id}.${projectId}`} projectId={projectId} today={targetDate} planId={planId} onPlanChange={setPlanId} tasks={tasks} loading={loading || taskLoading} error={taskError} onEvidence={setSelectedTask} />
+                  : <section className="surface-card plan-preview-summary">
+                      <h2>{projectPlan.loading ? "正在查询学习计划…" : projectPlan.error ? "计划查询暂未成功" : discovered ? "先看看你的学习计划" : "准备好资料，开始这段学习"}</h2>
+                      <p>{projectPlan.error || projectPlan.data?.generation.message || (discovered ? "浏览完整安排，满意后点击开始学习。" : "添加资料后可在计划预览中查看生成状态。")}</p>
+                      <button className="primary-button" type="button" onClick={() => navigate("plan")}>打开计划预览</button>
+                      <button className="text-button" type="button" onClick={() => setPlanId("")}>体验 Python 示例</button>
+                    </section>)
+
                 : loading
                   ? <p role="status">正在加载学习项目…</p>
                   : <EmptyState icon={<FolderKanban size={22} />} title={projects.length ? "请选择学习项目" : "还没有学习项目"} text="项目以服务器列表为准。创建或选择项目后继续学习。" action="新建项目" onClick={() => setCreateProjectOpen(true)} />}
           </div>
+          {view === "plan" && (selectedProject && deletingProjectId !== projectId
+            ? <ProjectPlanPanel key={`${user.id}:${projectId}`} token={token} projectId={selectedProject.id} data={projectPlan.data}
+                loading={projectPlan.loading} error={projectPlan.error} paused={projectPlan.paused} refresh={projectPlan.refresh}
+                onStarted={() => { setExampleScope(""); void projectPlan.refresh().then(() => navigate("overview")); loadTasks(); }} />
+            : <p>请选择一个可用项目。</p>)}
           {view === "projects" && <ProjectsPage projects={projects} deletingProjectId={deletingProjectId} onDelete={deleteProject} onManageRequest={() => setMaterialManagerOpen(true)} onCreateRequest={() => setCreateProjectOpen(true)} onOpenMaterial={openMaterialModal} />}
         </div>
       </main>
       {createProjectOpen && <ProjectNameModal token={token} onClose={() => setCreateProjectOpen(false)} onCreated={async (project) => { setCreateProjectOpen(false); await loadProjects(); setProjectId(project.id); setMaterialProject(project); setNotice({ tone: "success", text: "项目已创建，请添加第一份资料" }); }} />}
-      {materialProject && <ProjectMaterialModal key={`${user.id}:${materialProject.id}`} token={token} userId={user.id} project={materialProject} onManage={() => { setMaterialProject(null); setMaterialManagerOpen(true); }} onClose={() => setMaterialProject(null)} />}
+      {materialProject && <ProjectMaterialModal key={`${user.id}:${materialProject.id}`} token={token} userId={user.id} project={materialProject} onManage={() => { setMaterialProject(null); setMaterialManagerOpen(true); }} onClose={() => { setMaterialProject(null); void projectPlan.refresh(); }} />}
       {materialManagerOpen && <MaterialManagementModal token={token} userId={user.id} onClose={() => setMaterialManagerOpen(false)} />}
       {selectedTask && <EvidenceModal task={selectedTask} token={token} onClose={() => setSelectedTask(null)} onResult={(status) => { setTasks((items) => items.map((item) => item.id === selectedTask.id ? { ...item, status } : item)); }} />}
     </div>
@@ -446,7 +461,7 @@ function ProjectMaterialModal({ token, userId, project, onClose, onManage }: { t
   const [busy, setBusy] = useState(false);
   const close = () => { if (!busy) onClose(); };
   useEscapeToClose(close);
-  return <SimpleModal title={`为「${project.name}」添加资料`} description="上传 Markdown 文档，查看解析状态后继续学习。" onClose={close}>
+  return <SimpleModal title={`为「${project.name}」添加资料`} description="添加单份短 Markdown 后，解析完成会调用已配置模型生成首份计划；可在侧栏计划预览中查看。已有计划不会自动覆盖。" onClose={close}>
     <ProjectMaterials token={token} userId={userId} projectId={project.id} onBusyChange={setBusy} />
     <button className="text-button" type="button" disabled={busy} onClick={onManage}>管理已上传资料</button>
   </SimpleModal>;
@@ -505,10 +520,8 @@ function LearningWorkspace({ token, view, progressTab, onNavigate, scope, projec
   const [archiveError, setArchiveError] = useState(initialArchive.error);
   const [mobilePane, setMobilePane] = useState<"tasks" | "chat">(initialArchive.archive.selectedId ? "chat" : "tasks");
   const [query, setQuery] = useState("");
-  const [planDraft, setPlanDraft] = useState(planId);
   const [exampleTask, setExampleTask] = useState<Task | null>(null);
   const [proposalOpen, setProposalOpen] = useState(false);
-  useEffect(() => setPlanDraft(planId), [planId]);
   useEffect(() => {
     if (initialArchive.error) return;
     try { localStorage.setItem(archiveKey, JSON.stringify(archive)); setArchiveError(""); }
@@ -575,7 +588,7 @@ function LearningWorkspace({ token, view, progressTab, onNavigate, scope, projec
     onNavigate("overview");
   };
   const openOriginal = (id: number) => { const task = examples.find((item) => item.id === id); if (task) openTask(task, "example"); };
-  const selected = archive.sessions.find((item) => item.id === archive.selectedId);
+  const selected = archive.sessions.find((item) => item.id === archive.selectedId && item.source === (realMode ? "real" : "example"));
   const siblings = selected ? archive.sessions.filter((item) => activityGroup(item) === activityGroup(selected)) : [];
   const readOnly = Boolean(selected && siblings[0]?.id !== selected.id);
   const currentTask = selected && (selected.source === "example" ? !initialProgress.error && examples.find((task) => task.id === selected.task.id)
@@ -596,7 +609,7 @@ function LearningWorkspace({ token, view, progressTab, onNavigate, scope, projec
   [...archive.sessions].reverse().forEach((session) => catalog.set(session.taskKey, { task: session.task, source: session.source }));
   (realMode ? tasks : examples).forEach((task) => { if (realMode || !initialProgress.error || !catalog.has(taskKey(task, source))) catalog.set(taskKey(task, source), { task, source }); });
   const search = query.trim().toLowerCase();
-  const history = [...catalog.values()].filter(({ task, source: itemSource }) => !search || `${task.title} ${taskDisplayId(task, itemSource)} ${task.id}`.toLowerCase().includes(search));
+  const history = [...catalog.values()].filter(item => item.source === source).filter(({ task, source: itemSource }) => !search || `${task.title} ${taskDisplayId(task, itemSource)} ${task.id}`.toLowerCase().includes(search));
   const saveExample = async (task: Task, evidence: EvidenceSubmission) => {
     if (initialProgress.error) throw new Error(initialProgress.error);
     const status = exampleDecision(evidence);
@@ -650,7 +663,7 @@ function LearningWorkspace({ token, view, progressTab, onNavigate, scope, projec
         </div>
         <span className="progress-storage-note">对话与复习记录仅保存在本机</span>
       </div>
-      <details className="plan-connection"><summary>{realMode ? `已连接计划 #${planId}` : "当前体验 Python 示例"} · 连接真实计划</summary><form className="task-query" onSubmit={(event) => { event.preventDefault(); setArchive((current) => ({ ...current, selectedId: null })); onPlanChange(planDraft); }}><label>学习计划 ID<input type="number" min="1" step="1" value={planDraft} onChange={(event) => setPlanDraft(event.target.value)} placeholder="填写真实计划 ID；留空使用示例" /></label><button className="primary-button" type="submit" disabled={!projectId || loading}>{planDraft ? "连接计划" : "使用 Python 示例"}</button></form><p className="workbench-caption">真实任务仅包含接口已加载和本机有学习记录的任务，尚未同步服务端历史。</p></details>
+      <div className="plan-connection"><p>{realMode ? `当前学习计划 #${planId}` : "当前体验 Python 示例，进度仅保存在本机。"} · <button className="text-button" type="button" onClick={() => onNavigate("plan")}>查看计划预览</button><button className="text-button" type="button" onClick={() => onPlanChange(realMode ? "" : "current")}>{realMode ? "体验 Python 示例" : "返回真实学习"}</button></p><p className="workbench-caption">真实任务仅包含接口已加载和本机有学习记录的任务，尚未同步服务端历史。</p></div>
       {!realMode && <AdjustmentNotice archive={archive} onPreview={() => setProposalOpen(true)} />}
       {error && <p className="form-error" role="alert">计划任务加载失败：{error}</p>}
       {loading && <p role="status">正在加载任务…</p>}

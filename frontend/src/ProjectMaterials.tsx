@@ -253,6 +253,7 @@ export default function ProjectMaterials({ token, userId, projectId, onBusyChang
   };
 
   return <>
+    <p className="material-count">项目仅绑定一份短资料且尚无计划时，解析完成会自动将该资料发送给已配置模型生成计划。已有计划不自动覆盖；多份资料需到“计划预览”选择本次使用的一份。</p>
     <div className={"material-drop-zone" + (dragging ? " is-dragging" : "")}
       onDragOver={(event) => { event.preventDefault(); if (!busy && !pending) setDragging(true); }}
       onDragLeave={() => setDragging(false)}
@@ -307,7 +308,7 @@ export default function ProjectMaterials({ token, userId, projectId, onBusyChang
               {item.parse_error_message || "解析失败，请检查文件内容后处理。"}
               {item.parse_error_code ? "（" + item.parse_error_code + "）" : ""}
             </p>}
-            {state === "READY" && <span>解析已完成。生成学习计划的入口将在后续任务接入。</span>}
+            {state === "READY" && <span>解析已完成。请到侧栏“计划预览”查看首份计划或生成状态。</span>}
           </div>
           {canParse && <button className="secondary-button" type="button" disabled={busy}
             onClick={() => void processMaterial({
