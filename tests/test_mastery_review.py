@@ -2,803 +2,231 @@ from datetime import datetime, timedelta, timezone
 
 import pytest
 from fastapi import HTTPException
-from pydantic import ValidationError
 from sqlalchemy import select
 from sqlalchemy.exc import IntegrityError
-from sqlalchemy.orm import Session
 
-from app.models.evaluation import (
-    Evaluation,
-    EvaluationDecision,
-    RuleEvaluationStatus,
-)
-from app.models.evidence import Evidence, EvidenceSourceKind, EvidenceType
+from app.models.evaluation import Evaluation, EvaluationDecision
+from app.models.evidence import Evidence
 from app.models.knowledge import KnowledgeNode
-from app.models.learning_plan import (
-    LearningPlan,
-)
+from app.models.learning_plan import LearningPlan
 from app.models.learning_project import LearningProject
-from app.models.learning_task import LearningTask, TaskStatus
-from app.models.mastery import (
-    MasteryLevel,
-    MasteryRecord,
-    ReviewItem,
-    ReviewItemStatus,
-)
+from app.models.learning_task import LearningTask
+from app.models.mastery import MasteryRecord, ReviewItem
 from app.models.user import User
-from app.schemas.mastery import (
-    MasteryApplyRequest,
-    MasteryApplyResponse,
-)
-from app.services import mastery_service
+from app.schemas.mastery import MasteryApplyResponse
+from app.services import mastery_service as service
 
 
-def utc_now() -> datetime:
-    return datetime.now(timezone.utc)
+NOW = datetime(2026, 12, 3, 8, tzinfo=timezone.utc)
 
 
-def _context(
-    db: Session,
-    username: str,
-    *,
-    decision: EvaluationDecision = EvaluationDecision.PASSED,
-    finalized: bool = True,
-    started: bool = True,
-) -> tuple[
-    User,
-    LearningProject,
-    KnowledgeNode,
-    LearningPlan,
-    LearningTask,
-    Evaluation,
-]:
-    user = User(
-        username=username,
-        password_hash="day138-test-placeholder",
-    )
-    db.add(user)
+@pytest.fixture
+def context(db_session):
+    db = db_session
+    owner = User(username="mastery-owner", password_hash="test-only")
+    outsider = User(username="mastery-outsider", password_hash="test-only")
+    db.add_all([owner, outsider])
     db.flush()
-
-    project = LearningProject(
-        user_id=user.id,
-        name=f"{username} project",
-    )
+    project = LearningProject(user_id=owner.id, name="Mastery")
     db.add(project)
     db.flush()
+    node = KnowledgeNode(project_id=project.id, title="Variables", description="Use variables", difficulty=1)
+    other_node = KnowledgeNode(project_id=project.id, title="Loops", description="Use loops", difficulty=1)
+    plan = LearningPlan(project_id=project.id, content={}, locked_at=NOW)
+    db.add_all([node, other_node, plan])
+    db.commit()
+    return owner, outsider, project, node, other_node, plan
 
-    node = KnowledgeNode(
-        project_id=project.id,
-        title=f"{username} node",
-        description="knowledge node for mastery testing",
-        difficulty=2,
-    )
-    db.add(node)
-    db.flush()
-    version = LearningPlan(
-        project_id=project.id, content={},
-        locked_at=utc_now() if started else None,
-    )
-    db.add(version)
-    db.flush()
 
-    task_status = (
-        TaskStatus(decision.value).value if finalized else TaskStatus.SUBMITTED.value
-    )
+def evaluation(db, context, *, position=1, decision="PASSED", at=NOW, finalized=True):
+    owner, _, _, _, _, plan = context
     task = LearningTask(
-        plan_id=version.id,
-        position=1,
-        title="Mastery task",
-        objective="Produce evidence",
-        instructions="Submit the required evidence",
-        steps=["submit"],
-        estimated_minutes=20,
-        deliverable="answer",
-        acceptance_criteria=["answer is reviewed"],
-        status=task_status,
-        completed_at=utc_now() if task_status == TaskStatus.PASSED.value else None,
+        plan_id=plan.id, position=position, title="Practice", objective="Explain variables",
+        instructions="Write an explanation", steps=["Explain"], estimated_minutes=15,
+        deliverable="Answer", acceptance_criteria=["Explain clearly"],
+        status=decision if finalized else "SUBMITTED",
+        completed_at=at if finalized and decision == "PASSED" else None,
     )
     db.add(task)
     db.flush()
-
-    evidence = Evidence(
-        plan_id=version.id,
-        task_id=task.id,
-        attempt_number=1,
-        evidence_type=EvidenceType.TEXT_ANSWER.value,
-        source_kind=EvidenceSourceKind.USER.value,
-        text_content="mastery test answer",
-        submitted_by_user_id=user.id,
+    answer = Evidence(
+        plan_id=plan.id, task_id=task.id, attempt_number=1, evidence_type="TEXT_ANSWER",
+        source_kind="USER", text_content="A named value", submitted_by_user_id=owner.id,
     )
-    db.add(evidence)
+    db.add(answer)
     db.flush()
-
-    human_decision = decision.value if finalized else None
-    confirmed_at = utc_now() if finalized else None
-    evaluation = Evaluation(
-        evidence_id=evidence.id,
-        rule_status=RuleEvaluationStatus.PASS.value,
-        rule_result={"checks": [{"name": "answer", "passed": True}]},
-        model_suggestion={
-            "recommendation": decision.value,
-            "reason": "test suggestion",
-            "confidence": 0.9,
-        },
-        human_decision=human_decision,
-        human_note="human confirmed" if finalized else None,
-        confirmed_by_user_id=user.id if finalized else None,
-        confirmed_at=confirmed_at,
-        final_decision=human_decision,
-        finalized_by_user_id=user.id if finalized else None,
-        finalized_at=confirmed_at,
+    result = Evaluation(
+        evidence_id=answer.id, rule_status="PASS", rule_result={"checks": []},
+        human_decision=decision if finalized else None,
+        human_note="Existing rule fixture" if finalized else None,
+        confirmed_by_user_id=owner.id if finalized else None,
+        confirmed_at=at if finalized else None,
+        final_decision=decision if finalized else None,
+        finalized_by_user_id=owner.id if finalized else None,
+        finalized_at=at if finalized else None,
     )
-    db.add(evaluation)
+    db.add(result)
     db.commit()
-
-    for value in (user, project, node, version, task, evaluation):
-        db.refresh(value)
-    return user, project, node, version, task, evaluation
+    return result, task
 
 
-def _additional_final_evaluation(
-    db: Session,
-    *,
-    user: User,
-    version: LearningPlan,
-    position: int,
-    decision: EvaluationDecision,
-    finalized_at: datetime,
-) -> Evaluation:
-    task_status = TaskStatus(decision.value).value
-    task = LearningTask(
-        plan_id=version.id,
-        position=position,
-        title=f"Mastery task {position}",
-        objective="Produce another evidence item",
-        instructions="Submit another answer",
-        steps=["submit"],
-        estimated_minutes=20,
-        deliverable="answer",
-        acceptance_criteria=["answer is reviewed"],
-        status=task_status,
-        completed_at=finalized_at if task_status == TaskStatus.PASSED.value else None,
-    )
-    db.add(task)
-    db.flush()
-
-    evidence = Evidence(
-        plan_id=version.id,
-        task_id=task.id,
-        attempt_number=1,
-        evidence_type=EvidenceType.TEXT_ANSWER.value,
-        source_kind=EvidenceSourceKind.USER.value,
-        text_content="another mastery answer",
-        submitted_by_user_id=user.id,
-    )
-    db.add(evidence)
-    db.flush()
-
-    evaluation = Evaluation(
-        evidence_id=evidence.id,
-        rule_status=RuleEvaluationStatus.PASS.value,
-        rule_result={"checks": [{"name": "answer", "passed": True}]},
-        human_decision=decision.value,
-        human_note="human confirmed",
-        confirmed_by_user_id=user.id,
-        confirmed_at=finalized_at,
-        final_decision=decision.value,
-        finalized_by_user_id=user.id,
-        finalized_at=finalized_at,
-    )
-    db.add(evaluation)
-    db.commit()
-    db.refresh(evaluation)
-    return evaluation
+def apply(db, context, result, **overrides):
+    owner, _, _, node, _, _ = context
+    args = {"evaluation_id": result.id, "knowledge_node_id": node.id, "user_id": owner.id}
+    args.update(overrides)
+    return service.record_evaluation_mastery(db, **args)
 
 
-def _assert_error(
-    exc_info: pytest.ExceptionInfo[HTTPException],
-    *,
-    code: str,
-    status_code: int = 409,
-) -> None:
-    assert exc_info.value.status_code == status_code
-    assert exc_info.value.detail["code"] == code
-
-
-@pytest.mark.parametrize(
-    ("score", "expected"),
-    [
-        (0, MasteryLevel.NOVICE),
-        (39, MasteryLevel.NOVICE),
-        (40, MasteryLevel.DEVELOPING),
-        (69, MasteryLevel.DEVELOPING),
-        (70, MasteryLevel.PROFICIENT),
-        (89, MasteryLevel.PROFICIENT),
-        (90, MasteryLevel.MASTERED),
-        (100, MasteryLevel.MASTERED),
-    ],
-)
-def test_mastery_level_boundaries(
-    score: int,
-    expected: MasteryLevel,
-) -> None:
-    assert mastery_service.mastery_level_for_score(score) == expected
+@pytest.mark.parametrize("score,level", [(0, "NOVICE"), (39, "NOVICE"), (40, "DEVELOPING"), (69, "DEVELOPING"), (70, "PROFICIENT"), (89, "PROFICIENT"), (90, "MASTERED"), (100, "MASTERED")])
+def test_levels(score, level):
+    assert service.mastery_level_for_score(score).value == level
 
 
 @pytest.mark.parametrize("score", [-1, 101])
-def test_mastery_level_rejects_out_of_range(score: int) -> None:
+def test_invalid_scores(score):
     with pytest.raises(ValueError):
-        mastery_service.mastery_level_for_score(score)
+        service.mastery_level_for_score(score)
+    with pytest.raises(ValueError):
+        service.calculate_mastery(score_before=score, decision=EvaluationDecision.PASSED)
 
 
-def test_mastery_apply_request_requires_positive_node_id() -> None:
-    with pytest.raises(ValidationError):
-        MasteryApplyRequest(knowledge_node_id=0)
+def test_calculation_limits():
+    assert service.calculate_mastery(score_before=95, decision=EvaluationDecision.PASSED)[::2] == (100, 7)
+    assert service.calculate_mastery(score_before=5, decision=EvaluationDecision.REVISION_REQUIRED)[::2] == (0, 1)
 
 
-def test_passed_evaluation_creates_history_and_current_review(
-    db_session: Session,
-) -> None:
-    user, project, node, _, _, evaluation = _context(
-        db_session,
-        "day138-passed",
-    )
-
-    record, item, created = mastery_service.record_evaluation_mastery(
-        db_session,
-        evaluation_id=evaluation.id,
-        knowledge_node_id=node.id,
-        user_id=user.id,
-    )
-
-    assert created is True
-    assert record.project_id == project.id
-    assert record.score_before == 0
-    assert record.score_after == 20
-    assert record.level_after == MasteryLevel.NOVICE.value
-    assert record.decision == EvaluationDecision.PASSED.value
-    assert record.interval_days == 7
-    assert record.algorithm_version == "mastery-v1"
-    assert record.calculation["delta"] == 20
-    assert item.last_record_id == record.id
-    assert item.mastery_score == 20
-    assert item.mastery_level == MasteryLevel.NOVICE.value
-    assert item.status == ReviewItemStatus.PENDING.value
-
-    response = MasteryApplyResponse.model_validate(
-        {"record": record, "review_item": item, "created": created}
-    )
-    assert response.record.id == record.id
-    assert response.review_item.id == item.id
-
-
-def test_revision_required_uses_short_interval_and_score_floor(
-    db_session: Session,
-) -> None:
-    user, _, node, _, _, evaluation = _context(
-        db_session,
-        "day138-revision",
-        decision=EvaluationDecision.REVISION_REQUIRED,
-    )
-
-    record, item, created = mastery_service.record_evaluation_mastery(
-        db_session,
-        evaluation_id=evaluation.id,
-        knowledge_node_id=node.id,
-        user_id=user.id,
-    )
-
-    assert created is True
-    assert record.score_before == 0
-    assert record.score_after == 0
-    assert record.interval_days == 1
-    assert item.next_review_at == record.next_review_at
-
-
-def test_second_evaluation_appends_history_and_refreshes_current_review(
-    db_session: Session,
-) -> None:
-    user, project, node, version, _, first_evaluation = _context(
-        db_session,
-        "day138-history",
-    )
-    first_record, item, _ = mastery_service.record_evaluation_mastery(
-        db_session,
-        evaluation_id=first_evaluation.id,
-        knowledge_node_id=node.id,
-        user_id=user.id,
-    )
-    mastery_service.complete_review_item(
-        db_session,
-        review_item_id=item.id,
-        user_id=user.id,
-    )
-
-    second_evaluation = _additional_final_evaluation(
-        db_session,
-        user=user,
-        version=version,
-        position=2,
-        decision=EvaluationDecision.PASSED,
-        finalized_at=utc_now() + timedelta(minutes=1),
-    )
-    second_record, refreshed_item, created = mastery_service.record_evaluation_mastery(
-        db_session,
-        evaluation_id=second_evaluation.id,
-        knowledge_node_id=node.id,
-        user_id=user.id,
-    )
-
-    assert created is True
-    assert first_record.id != second_record.id
-    assert second_record.score_before == 20
-    assert second_record.score_after == 40
-    assert refreshed_item.id == item.id
-    assert refreshed_item.last_record_id == second_record.id
-    assert refreshed_item.mastery_score == 40
-    assert refreshed_item.status == ReviewItemStatus.PENDING.value
-    assert refreshed_item.completed_at is None
-    assert refreshed_item.review_count == 1
-    assert [
-        record.id
-        for record in mastery_service.get_mastery_history(
-            db_session,
-            project_id=project.id,
-            knowledge_node_id=node.id,
-            user_id=user.id,
-        )
-    ] == [first_record.id, second_record.id]
-
-
-def test_duplicate_apply_is_idempotent(
-    db_session: Session,
-) -> None:
-    user, _, node, _, _, evaluation = _context(
-        db_session,
-        "day138-idempotent",
-    )
-    first = mastery_service.record_evaluation_mastery(
-        db_session,
-        evaluation_id=evaluation.id,
-        knowledge_node_id=node.id,
-        user_id=user.id,
-    )
-    second = mastery_service.record_evaluation_mastery(
-        db_session,
-        evaluation_id=evaluation.id,
-        knowledge_node_id=node.id,
-        user_id=user.id,
-    )
-
-    assert first[2] is True
-    assert second[2] is False
-    assert second[0].id == first[0].id
-    assert second[1].id == first[1].id
-    assert db_session.query(MasteryRecord).count() == 1
-    assert db_session.query(ReviewItem).count() == 1
-
-
-def test_same_evaluation_cannot_be_reassigned_to_another_node(
-    db_session: Session,
-) -> None:
-    user, project, node, _, _, evaluation = _context(
-        db_session,
-        "day138-node-conflict",
-    )
-    other_node = KnowledgeNode(
-        project_id=project.id,
-        title="Other node",
-        description="another node",
-        difficulty=1,
-    )
-    db_session.add(other_node)
+def test_record_join_idempotency_and_refresh(db_session, context):
+    owner, _, project, node, _, _ = context
+    first, _ = evaluation(db_session, context)
+    record, item, created = apply(db_session, context, first)
+    assert created and record.score_after == 20
+    response = MasteryApplyResponse(record=record, review_item=item, created=created).model_dump()
+    assert response["review_item"]["mastery_score"] == 20
+    assert response["review_item"]["interval_days"] == 7
+    assert "calculation" not in response["record"] and "completed_at" not in response["review_item"]
+    assert apply(db_session, context, first) == (record, item, False)
+    service.complete_review_item(db_session, review_item_id=item.id, user_id=owner.id, completed_at=NOW)
+    assert item.status == "COMPLETED" and item.review_count == 1
+    assert service._as_utc(item.last_reviewed_at) == NOW
+    with pytest.raises(HTTPException) as error:
+        service.complete_review_item(db_session, review_item_id=item.id, user_id=owner.id)
+    assert error.value.status_code == 409
+    second, _ = evaluation(db_session, context, position=2, at=NOW + timedelta(days=1))
+    next_record, refreshed, created = apply(db_session, context, second)
+    assert created and refreshed.id == item.id and refreshed.last_record_id == next_record.id
+    assert refreshed.mastery_score == 40 and refreshed.mastery_level == "DEVELOPING"
+    assert refreshed.status == "PENDING" and refreshed.review_count == 1
+    assert service._as_utc(refreshed.last_reviewed_at) == NOW
+    # 当前实际安排可以和当时推荐不同，不能从推荐记录反推覆盖。
+    refreshed.next_review_at = NOW + timedelta(days=20)
     db_session.commit()
-    db_session.refresh(other_node)
-
-    mastery_service.record_evaluation_mastery(
-        db_session,
-        evaluation_id=evaluation.id,
-        knowledge_node_id=node.id,
-        user_id=user.id,
-    )
-    with pytest.raises(HTTPException) as exc_info:
-        mastery_service.record_evaluation_mastery(
-            db_session,
-            evaluation_id=evaluation.id,
-            knowledge_node_id=other_node.id,
-            user_id=user.id,
-        )
-    _assert_error(
-        exc_info,
-        code="MASTERY_EVALUATION_NODE_CONFLICT",
-    )
+    project_id, owner_id, node_id = project.id, owner.id, node.id
+    db_session.expunge_all()
+    items = service.list_review_items(db_session, project_id=project_id, user_id=owner_id)
+    assert items[0].mastery_score == 40 and items[0].interval_days == 7
+    assert service._as_utc(items[0].next_review_at) == NOW + timedelta(days=20)
+    assert service.list_due_review_items(db_session, project_id=project_id, user_id=owner_id, now=NOW + timedelta(days=10)) == []
+    assert len(service.list_due_review_items(db_session, project_id=project_id, user_id=owner_id, now=NOW + timedelta(days=21))) == 1
+    assert len(service.get_mastery_history(db_session, project_id=project_id, knowledge_node_id=node_id, user_id=owner_id)) == 2
 
 
-def test_model_suggestion_without_final_decision_cannot_change_mastery(
-    db_session: Session,
-) -> None:
-    user, _, node, _, _, evaluation = _context(
-        db_session,
-        "day138-not-final",
-        finalized=False,
-    )
-
-    with pytest.raises(HTTPException) as exc_info:
-        mastery_service.record_evaluation_mastery(
-            db_session,
-            evaluation_id=evaluation.id,
-            knowledge_node_id=node.id,
-            user_id=user.id,
-        )
-
-    _assert_error(
-        exc_info,
-        code="MASTERY_REQUIRES_FINAL_EVALUATION",
-    )
-    assert db_session.query(MasteryRecord).count() == 0
-    assert db_session.query(ReviewItem).count() == 0
-
-
-def test_task_status_must_match_final_decision(
-    db_session: Session,
-) -> None:
-    user, _, node, _, task, evaluation = _context(
-        db_session,
-        "day138-status-mismatch",
-    )
-    task.status = TaskStatus.REVISION_REQUIRED.value
-    task.completed_at = None
+@pytest.mark.parametrize("case,code", [
+    ("unstarted", "PLAN_NOT_STARTED"), ("unfinished", "MASTERY_REQUIRES_FINAL_EVALUATION"),
+    ("task_mismatch", "MASTERY_TASK_DECISION_MISMATCH"), ("node_missing", "KNOWLEDGE_NODE_NOT_FOUND"),
+    ("outsider", "EVALUATION_NOT_FOUND"), ("deleted", "EVALUATION_NOT_FOUND"),
+])
+def test_required_context(db_session, context, case, code):
+    _, outsider, project, _, _, plan = context
+    result, task = evaluation(db_session, context, finalized=case != "unfinished")
+    args = {}
+    if case == "unstarted":
+        plan.locked_at = None
+    elif case == "task_mismatch":
+        task.status, task.completed_at = "REVISION_REQUIRED", None
+    elif case == "node_missing":
+        args["knowledge_node_id"] = 999999
+    elif case == "outsider":
+        args["user_id"] = outsider.id
+    elif case == "deleted":
+        project.deleted_at = NOW
     db_session.commit()
-
-    with pytest.raises(HTTPException) as exc_info:
-        mastery_service.record_evaluation_mastery(
-            db_session,
-            evaluation_id=evaluation.id,
-            knowledge_node_id=node.id,
-            user_id=user.id,
-        )
-
-    _assert_error(
-        exc_info,
-        code="MASTERY_TASK_DECISION_MISMATCH",
-    )
+    with pytest.raises(HTTPException) as error:
+        apply(db_session, context, result, **args)
+    assert error.value.detail["code"] == code
+    assert db_session.scalar(select(MasteryRecord)) is None
 
 
-def test_cross_project_node_is_hidden(
-    db_session: Session,
-) -> None:
-    user, _, _, _, _, evaluation = _context(
-        db_session,
-        "day138-owner",
-    )
-    _, _, outsider_node, _, _, _ = _context(
-        db_session,
-        "day138-outsider",
-    )
-
-    with pytest.raises(HTTPException) as exc_info:
-        mastery_service.record_evaluation_mastery(
-            db_session,
-            evaluation_id=evaluation.id,
-            knowledge_node_id=outsider_node.id,
-            user_id=user.id,
-        )
-
-    _assert_error(
-        exc_info,
-        code="KNOWLEDGE_NODE_NOT_FOUND",
-        status_code=404,
-    )
+def test_node_conflict_and_out_of_order(db_session, context):
+    first, _ = evaluation(db_session, context)
+    apply(db_session, context, first)
+    with pytest.raises(HTTPException) as error:
+        apply(db_session, context, first, knowledge_node_id=context[4].id)
+    assert error.value.detail["code"] == "MASTERY_EVALUATION_NODE_CONFLICT"
+    older, _ = evaluation(db_session, context, position=2, at=NOW - timedelta(days=1))
+    with pytest.raises(HTTPException) as error:
+        apply(db_session, context, older)
+    assert error.value.detail["code"] == "MASTERY_EVENT_OUT_OF_ORDER"
 
 
-def test_cross_user_evaluation_is_hidden(
-    db_session: Session,
-) -> None:
-    _, _, node, _, _, evaluation = _context(
-        db_session,
-        "day138-evaluation-owner",
-    )
-    outsider, _, _, _, _, _ = _context(
-        db_session,
-        "day138-evaluation-outsider",
-    )
-
-    with pytest.raises(HTTPException) as exc_info:
-        mastery_service.record_evaluation_mastery(
-            db_session,
-            evaluation_id=evaluation.id,
-            knowledge_node_id=node.id,
-            user_id=outsider.id,
-        )
-
-    _assert_error(
-        exc_info,
-        code="EVALUATION_NOT_FOUND",
-        status_code=404,
-    )
+def test_review_and_history_ownership(db_session, context):
+    _, outsider, project, node, _, _ = context
+    result, _ = evaluation(db_session, context)
+    _, item, _ = apply(db_session, context, result)
+    calls = [
+        lambda: service.get_mastery_history(db_session, project_id=project.id, knowledge_node_id=node.id, user_id=outsider.id),
+        lambda: service.list_review_items(db_session, project_id=project.id, user_id=outsider.id),
+        lambda: service.list_due_review_items(db_session, project_id=project.id, user_id=outsider.id),
+        lambda: service.complete_review_item(db_session, review_item_id=item.id, user_id=outsider.id),
+    ]
+    for call in calls:
+        with pytest.raises(HTTPException) as error:
+            call()
+        assert error.value.status_code == 404
 
 
-def test_unstarted_plan_is_rejected(
-    db_session: Session,
-) -> None:
-    user, _, node, _, _, evaluation = _context(
-        db_session,
-        "day138-old-version",
-        started=False,
-    )
+def test_record_and_review_rollback(db_session, context, monkeypatch):
+    result, _ = evaluation(db_session, context)
 
-    with pytest.raises(HTTPException) as exc_info:
-        mastery_service.record_evaluation_mastery(
-            db_session,
-            evaluation_id=evaluation.id,
-            knowledge_node_id=node.id,
-            user_id=user.id,
-        )
+    def fail(*args, **kwargs):
+        raise RuntimeError("review write failed")
 
-    _assert_error(exc_info, code="PLAN_NOT_STARTED")
+    monkeypatch.setattr(service.repo, "create_review_item", fail)
+    with pytest.raises(RuntimeError, match="review write failed"):
+        apply(db_session, context, result)
+    assert db_session.scalar(select(MasteryRecord)) is None
+    assert db_session.scalar(select(ReviewItem)) is None
 
 
-def test_complete_review_item_and_reject_repeat(
-    db_session: Session,
-) -> None:
-    user, _, node, _, _, evaluation = _context(
-        db_session,
-        "day138-complete",
-    )
-    _, item, _ = mastery_service.record_evaluation_mastery(
-        db_session,
-        evaluation_id=evaluation.id,
-        knowledge_node_id=node.id,
-        user_id=user.id,
-    )
-    completed_at = utc_now()
+def test_complete_rollback(db_session, context, monkeypatch):
+    result, _ = evaluation(db_session, context)
+    _, item, _ = apply(db_session, context, result)
 
-    item = mastery_service.complete_review_item(
-        db_session,
-        review_item_id=item.id,
-        user_id=user.id,
-        completed_at=completed_at,
-    )
-    assert item.status == ReviewItemStatus.COMPLETED.value
-    assert item.review_count == 1
-    assert item.last_reviewed_at is not None
-    assert item.completed_at is not None
-    assert mastery_service._as_utc(item.last_reviewed_at) == completed_at
-    assert mastery_service._as_utc(item.completed_at) == completed_at
+    def fail():
+        raise RuntimeError("commit failed")
 
-    with pytest.raises(HTTPException) as exc_info:
-        mastery_service.complete_review_item(
-            db_session,
-            review_item_id=item.id,
-            user_id=user.id,
-        )
-    _assert_error(exc_info, code="REVIEW_ITEM_STATE_CONFLICT")
+    monkeypatch.setattr(db_session, "commit", fail)
+    with pytest.raises(RuntimeError, match="commit failed"):
+        service.complete_review_item(db_session, review_item_id=item.id, user_id=context[0].id)
+    db_session.refresh(item)
+    assert item.status == "PENDING" and item.review_count == 0 and item.last_reviewed_at is None
 
 
-def test_due_query_only_returns_pending_due_items(
-    db_session: Session,
-) -> None:
-    user, project, node, _, _, evaluation = _context(
-        db_session,
-        "day138-due",
-    )
-    _, item, _ = mastery_service.record_evaluation_mastery(
-        db_session,
-        evaluation_id=evaluation.id,
-        knowledge_node_id=node.id,
-        user_id=user.id,
-    )
-
-    before_due = mastery_service.list_due_review_items(
-        db_session,
-        project_id=project.id,
-        user_id=user.id,
-        now=item.next_review_at - timedelta(seconds=1),
-    )
-    at_due = mastery_service.list_due_review_items(
-        db_session,
-        project_id=project.id,
-        user_id=user.id,
-        now=item.next_review_at,
-    )
-    assert before_due == []
-    assert [value.id for value in at_due] == [item.id]
-
-    mastery_service.complete_review_item(
-        db_session,
-        review_item_id=item.id,
-        user_id=user.id,
-    )
-    assert (
-        mastery_service.list_due_review_items(
-            db_session,
-            project_id=project.id,
-            user_id=user.id,
-            now=item.next_review_at + timedelta(days=1),
-        )
-        == []
-    )
-
-
-def test_history_and_review_queries_enforce_ownership(
-    db_session: Session,
-) -> None:
-    user, project, node, _, _, evaluation = _context(
-        db_session,
-        "day138-history-owner",
-    )
-    outsider, _, _, _, _, _ = _context(
-        db_session,
-        "day138-history-outsider",
-    )
-    record, item, _ = mastery_service.record_evaluation_mastery(
-        db_session,
-        evaluation_id=evaluation.id,
-        knowledge_node_id=node.id,
-        user_id=user.id,
-    )
-
-    assert mastery_service.get_mastery_history(
-        db_session,
-        project_id=project.id,
-        knowledge_node_id=node.id,
-        user_id=user.id,
-    ) == [record]
-    assert mastery_service.list_review_items(
-        db_session,
-        project_id=project.id,
-        user_id=user.id,
-    ) == [item]
-
-    with pytest.raises(HTTPException) as history_error:
-        mastery_service.get_mastery_history(
-            db_session,
-            project_id=project.id,
-            knowledge_node_id=node.id,
-            user_id=outsider.id,
-        )
-    _assert_error(
-        history_error,
-        code="LEARNING_PROJECT_NOT_FOUND",
-        status_code=404,
-    )
-
-
-def test_derived_write_failure_rolls_back_record_and_review(
-    db_session: Session,
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    user, _, node, _, _, evaluation = _context(
-        db_session,
-        "day138-rollback",
-    )
-
-    def fail_create(*_args: object, **_kwargs: object) -> ReviewItem:
-        raise RuntimeError("forced review failure")
-
-    monkeypatch.setattr(
-        mastery_service,
-        "create_review_item",
-        fail_create,
-    )
-    with pytest.raises(RuntimeError, match="forced review failure"):
-        mastery_service.record_evaluation_mastery(
-            db_session,
-            evaluation_id=evaluation.id,
-            knowledge_node_id=node.id,
-            user_id=user.id,
-        )
-
-    assert (
-        db_session.scalar(
-            select(MasteryRecord).where(MasteryRecord.evaluation_id == evaluation.id)
-        )
-        is None
-    )
-    assert db_session.query(ReviewItem).count() == 0
-
-
-def _invalid_record(
-    db: Session,
-    *,
-    project_id: int,
-    node_id: int,
-    evaluation_id: int,
-    **values: object,
-) -> None:
-    data: dict[str, object] = {
-        "project_id": project_id,
-        "knowledge_node_id": node_id,
-        "evaluation_id": evaluation_id,
-        "score_before": 0,
-        "score_after": 20,
-        "level_after": MasteryLevel.NOVICE.value,
-        "decision": EvaluationDecision.PASSED.value,
-        "interval_days": 7,
-        "next_review_at": utc_now() + timedelta(days=7),
-        "algorithm_version": "mastery-v1",
-        "calculation": {"score_after": 20},
-        "reason": "valid reason",
-        "recorded_at": utc_now(),
-    }
-    data.update(values)
-    db.add(MasteryRecord(**data))
-    with pytest.raises(IntegrityError):
-        db.commit()
-    db.rollback()
-
-
-def test_database_constraints_reject_invalid_mastery_fields(
-    db_session: Session,
-) -> None:
-    user, project, node, _, _, evaluation = _context(
-        db_session,
-        "day138-record-constraints",
-    )
-    del user
-
-    _invalid_record(
-        db_session,
-        project_id=project.id,
-        node_id=node.id,
-        evaluation_id=evaluation.id,
-        score_after=101,
-    )
-    _invalid_record(
-        db_session,
-        project_id=project.id,
-        node_id=node.id,
-        evaluation_id=evaluation.id,
-        level_after="UNKNOWN",
-    )
-    _invalid_record(
-        db_session,
-        project_id=project.id,
-        node_id=node.id,
-        evaluation_id=evaluation.id,
-        interval_days=0,
-    )
-    _invalid_record(
-        db_session,
-        project_id=project.id,
-        node_id=node.id,
-        evaluation_id=evaluation.id,
-        reason=" ",
-    )
-
-
-def test_database_constraints_reject_invalid_review_fields(
-    db_session: Session,
-) -> None:
-    user, project, node, _, _, evaluation = _context(
-        db_session,
-        "day138-review-constraints",
-    )
-    record, _, _ = mastery_service.record_evaluation_mastery(
-        db_session,
-        evaluation_id=evaluation.id,
-        knowledge_node_id=node.id,
-        user_id=user.id,
-    )
-    db_session.execute(
-        ReviewItem.__table__.delete().where(ReviewItem.project_id == project.id)
-    )
-    db_session.commit()
-
-    item = ReviewItem(
-        project_id=project.id,
-        knowledge_node_id=node.id,
-        last_record_id=record.id,
-        mastery_score=20,
-        mastery_level=MasteryLevel.NOVICE.value,
-        status=ReviewItemStatus.COMPLETED.value,
-        interval_days=7,
-        next_review_at=utc_now() + timedelta(days=7),
-        review_count=0,
-        last_reviewed_at=None,
-        completed_at=None,
-    )
-    db_session.add(item)
+def test_database_constraints(db_session, context):
+    result, _ = evaluation(db_session, context)
+    record, item, _ = apply(db_session, context, result)
+    for obj, field, value in [
+        (record, "score_after", 101), (record, "level_after", "UNKNOWN"),
+        (record, "interval_days", 0), (record, "algorithm_version", " "),
+        (item, "status", "COMPLETED"), (item, "review_count", -1),
+    ]:
+        setattr(obj, field, value)
+        with pytest.raises(IntegrityError):
+            db_session.commit()
+        db_session.rollback()
+    duplicate = MasteryRecord(**{
+        column.name: getattr(record, column.name) for column in MasteryRecord.__table__.columns if column.name != "id"
+    })
+    db_session.add(duplicate)
     with pytest.raises(IntegrityError):
         db_session.commit()
     db_session.rollback()

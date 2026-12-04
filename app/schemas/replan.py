@@ -1,86 +1,56 @@
-from datetime import datetime
-from typing import Annotated
+from datetime import date, datetime
+from typing import Self
 
-from pydantic import BaseModel, ConfigDict, Field, StringConstraints
+from pydantic import BaseModel, ConfigDict, Field, model_validator
 
-from app.models.replan import AuditEventType, ReplanProposalStatus
-
-
-NonEmptyText = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1)]
+from app.models.replan import ReplanProposalStatus
 
 
-class AddedTaskDiff(BaseModel):
-    task_key: NonEmptyText
-    title: NonEmptyText
-    position: int = Field(gt=0)
+class TaskDateChange(BaseModel):
+    model_config = ConfigDict(extra="forbid")
 
+    task_id: int = Field(gt=0, strict=True)
+    old_date: date | None
+    new_date: date
 
-class RemovedTaskDiff(BaseModel):
-    task_id: int = Field(gt=0)
-    title: NonEmptyText
-
-
-class MovedTaskDiff(BaseModel):
-    task_id: int = Field(gt=0)
-    from_position: int = Field(gt=0)
-    to_position: int = Field(gt=0)
-
-
-class ChangedTaskDiff(BaseModel):
-    task_id: int = Field(gt=0)
-    changes: dict[str, object] = Field(min_length=1)
+    @model_validator(mode="after")
+    def require_change(self) -> Self:
+        if self.old_date == self.new_date:
+            raise ValueError("new_date must differ from old_date")
+        return self
 
 
 class PlanDiff(BaseModel):
-    added: list[AddedTaskDiff] = Field(default_factory=list)
-    removed: list[RemovedTaskDiff] = Field(default_factory=list)
-    moved: list[MovedTaskDiff] = Field(default_factory=list)
-    changed: list[ChangedTaskDiff] = Field(default_factory=list)
+    model_config = ConfigDict(extra="forbid")
+
+    changes: list[TaskDateChange] = Field(min_length=1, max_length=500)
+
+    @model_validator(mode="after")
+    def unique_tasks(self) -> Self:
+        ids = [item.task_id for item in self.changes]
+        if len(ids) != len(set(ids)):
+            raise ValueError("each task may appear only once")
+        return self
 
 
 class ReplanProposalCreate(BaseModel):
+    model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
+
     base_plan_id: int = Field(gt=0)
-    trigger_code: Annotated[
-        str, StringConstraints(strip_whitespace=True, min_length=1, max_length=80)
-    ]
-    reason: Annotated[
-        str, StringConstraints(strip_whitespace=True, min_length=1, max_length=5000)
-    ]
-    proposed_content: dict[str, object] = Field(min_length=1)
+    trigger_code: str = Field(min_length=1, max_length=80)
+    reason: str = Field(min_length=1, max_length=5000)
     diff: PlanDiff
-
-
-class ReplanDecisionCreate(BaseModel):
-    note: Annotated[
-        str, StringConstraints(strip_whitespace=True, min_length=1, max_length=5000)
-    ]
 
 
 class ReplanProposalResponse(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
     id: int
     project_id: int
     base_plan_id: int
-    created_by_user_id: int | None
     trigger_code: str
     reason: str
-    proposed_content: dict[str, object]
     diff: PlanDiff
     status: ReplanProposalStatus
-    decided_by_user_id: int | None
     decided_at: datetime | None
-    decision_note: str | None
     created_at: datetime
-
-    model_config = ConfigDict(from_attributes=True)
-
-
-class AuditEventResponse(BaseModel):
-    id: int
-    project_id: int
-    proposal_id: int
-    actor_user_id: int | None
-    event_type: AuditEventType
-    payload: dict[str, object]
-    created_at: datetime
-
-    model_config = ConfigDict(from_attributes=True)

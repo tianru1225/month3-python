@@ -11,6 +11,8 @@ class MasteryApplyRequest(BaseModel):
 
 
 class MasteryRecordResponse(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
     id: int
     project_id: int
     knowledge_node_id: int
@@ -22,30 +24,25 @@ class MasteryRecordResponse(BaseModel):
     interval_days: int
     next_review_at: datetime
     algorithm_version: str
-    calculation: dict[str, object]
-    reason: str
     recorded_at: datetime
-
-    model_config = ConfigDict(from_attributes=True)
 
 
 class ReviewItemResponse(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
     id: int
     project_id: int
     knowledge_node_id: int
     last_record_id: int
     mastery_score: int
     mastery_level: MasteryLevel
-    status: ReviewItemStatus
     interval_days: int
+    status: ReviewItemStatus
     next_review_at: datetime
     review_count: int
     last_reviewed_at: datetime | None
-    completed_at: datetime | None
     created_at: datetime
     updated_at: datetime
-
-    model_config = ConfigDict(from_attributes=True)
 
 
 class MasteryApplyResponse(BaseModel):

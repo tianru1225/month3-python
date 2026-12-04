@@ -1,312 +1,165 @@
-from datetime import datetime, timezone
+from datetime import date, datetime, timezone
 
 import pytest
 from fastapi import HTTPException
 from pydantic import ValidationError
-from sqlalchemy import func, select
+from sqlalchemy import select
 from sqlalchemy.exc import IntegrityError
-from sqlalchemy.orm import Session
 
-from app.models.learning_plan import (
-    LearningPlan,
-)
+from app.models.learning_plan import LearningPlan
 from app.models.learning_project import LearningProject
-from app.models.replan import (
-    AuditEvent,
-    AuditEventType,
-    ReplanProposal,
-    ReplanProposalStatus,
-)
+from app.models.learning_task import LearningTask
+from app.models.replan import ReplanProposal
 from app.models.user import User
-from app.repositories import replan_repository
-from app.schemas.replan import ReplanDecisionCreate, ReplanProposalCreate
-from app.services import replan_service
+from app.schemas.replan import PlanDiff, ReplanProposalResponse
+from app.services import replan_service as service
 
 
-def now() -> datetime:
-    return datetime.now(timezone.utc)
+NOW = datetime(2026, 12, 3, 8, tzinfo=timezone.utc)
 
 
-def context(
-    db: Session, suffix: str
-) -> tuple[User, LearningProject, LearningPlan, LearningPlan]:
-    user = User(username=f"{suffix}-user", password_hash="test-password")
-    db.add(user)
+@pytest.fixture
+def context(db_session):
+    db = db_session
+    owner = User(username="proposal-owner", password_hash="test-only")
+    outsider = User(username="proposal-outsider", password_hash="test-only")
+    db.add_all([owner, outsider])
     db.flush()
-    project = LearningProject(user_id=user.id, name=f"{suffix}-project")
-    db.add(project)
+    project = LearningProject(user_id=owner.id, name="Replan")
+    other = LearningProject(user_id=outsider.id, name="Other project")
+    db.add_all([project, other])
     db.flush()
-    plan = LearningPlan(
-        project_id=project.id, content={}, locked_at=now(),
-    )
-    db.add(plan)
+    plan = LearningPlan(project_id=project.id, content={}, locked_at=NOW)
+    other_plan = LearningPlan(project_id=other.id, content={}, locked_at=NOW)
+    db.add_all([plan, other_plan])
+    db.flush()
+    tasks = [LearningTask(
+        plan_id=p.id, position=1, scheduled_date=date(2026, 12, 3), title="Task",
+        objective="Learn", instructions="Read", steps=["Read"], estimated_minutes=15,
+        deliverable="Answer", acceptance_criteria=["Explain"], status="READY",
+    ) for p in (plan, other_plan)]
+    db.add_all(tasks)
     db.commit()
-    return user, project, plan, plan
-
-def payload() -> tuple[dict[str, object], dict[str, object]]:
-    return (
-        {"tasks": [{"task_key": "t1", "title": "functions", "position": 1}]},
-        {
-            "added": [{"task_key": "t2", "title": "scope", "position": 2}],
-            "removed": [],
-            "moved": [],
-            "changed": [],
-        },
-    )
+    return owner, outsider, project, plan, tasks[0], tasks[1]
 
 
-def create_proposal(
-    db: Session, user: User, project: LearningProject, version: LearningPlan
-) -> ReplanProposal:
-    content, diff = payload()
-    proposal, _ = replan_service.create_replan_proposal(
-        db,
-        project_id=project.id,
-        user_id=user.id,
-        base_plan_id=version.id,
-        trigger_code="MASTERY_DROP",
-        reason="mastery decreased",
-        proposed_content=content,
-        diff=diff,
-    )
-    return proposal
+def changes(task):
+    return {"changes": [{"task_id": task.id, "old_date": "2026-12-03", "new_date": "2026-12-04"}]}
 
 
-def test_schema_and_diff() -> None:
-    content, diff = payload()
-    request = ReplanProposalCreate(
-        base_plan_id=1,
-        trigger_code="MASTERY_DROP",
-        reason="failed twice",
-        proposed_content=content,
-        diff=diff,
-    )
-    assert request.diff.added[0].task_key == "t2"
-    assert ReplanDecisionCreate(note="reviewed").note == "reviewed"
+def create(db, context, **overrides):
+    owner, _, project, plan, task, _ = context
+    args = dict(project_id=project.id, user_id=owner.id, base_plan_id=plan.id,
+                trigger_code="USER_REQUEST", reason="Move one day", diff=changes(task))
+    args.update(overrides)
+    return service.create_replan_proposal(db, **args)
+
+
+@pytest.mark.parametrize("diff", [
+    {"changes": []}, {"added": [{"title": "new task"}]},
+    {"changes": [{"task_id": 1, "old_date": "2026-12-03", "new_date": "2026-12-03"}]},
+    {"changes": [{"task_id": 1, "old_date": None, "new_date": "2026-02-30"}]},
+    {"changes": [{"task_id": 1, "old_date": None, "new_date": "2026-12-04", "title": "Changed"}]},
+    {"changes": [{"task_id": 1, "old_date": None, "new_date": "2026-12-04"}] * 2},
+])
+def test_invalid_diff(diff):
     with pytest.raises(ValidationError):
-        ReplanProposalCreate(
-            base_plan_id=1,
-            trigger_code="MASTERY_DROP",
-            reason=" ",
-            proposed_content=content,
-            diff={"added": [], "removed": [], "moved": [], "changed": []},
-        )
+        PlanDiff.model_validate(diff)
 
 
-def test_create_and_created_audit(db_session: Session) -> None:
-    user, project, _, version = context(db_session, "create")
-    proposal, event = replan_service.create_replan_proposal(
-        db_session,
-        project_id=project.id,
-        user_id=user.id,
-        base_plan_id=version.id,
-        trigger_code="MASTERY_DROP",
-        reason="mastery decreased",
-        proposed_content=payload()[0],
-        diff=payload()[1],
-    )
-    assert proposal.status == ReplanProposalStatus.PENDING.value
-    assert proposal.diff["added"][0]["task_key"] == "t2"
-    assert event.event_type == AuditEventType.PROPOSAL_CREATED.value
+@pytest.mark.parametrize("accept", [True, False])
+def test_decision_is_readable_and_does_not_apply_schedule(db_session, context, accept):
+    proposal = create(db_session, context)
+    assert proposal.status == "PENDING" and proposal.decided_at is None
+    before = context[4].scheduled_date
+    decide = service.accept_replan_proposal if accept else service.reject_replan_proposal
+    result = decide(db_session, proposal_id=proposal.id, user_id=context[0].id)
+    assert result.status == ("ACCEPTED" if accept else "REJECTED") and result.decided_at is not None
+    assert ReplanProposalResponse.model_validate(result).diff.changes[0].task_id == context[4].id
+    db_session.refresh(context[4])
+    assert context[4].scheduled_date == before
+    assert service.list_replan_proposals(db_session, project_id=context[2].id, user_id=context[0].id) == [result]
+    with pytest.raises(HTTPException) as error:
+        decide(db_session, proposal_id=proposal.id, user_id=context[0].id)
+    assert error.value.status_code == 409
 
 
-def test_started_plan_gate_and_ownership(db_session: Session) -> None:
-    user, project, _, plan = context(db_session, "gate")
-    plan.locked_at = None
+@pytest.mark.parametrize("case,code", [
+    ("outsider", "PROJECT_NOT_FOUND"), ("deleted", "PROJECT_NOT_FOUND"),
+    ("unstarted", "PLAN_NOT_STARTED"), ("wrong_plan", "PLAN_NOT_STARTED"),
+    ("foreign_task", "REPLAN_TASK_NOT_FOUND"), ("stale_date", "REPLAN_DATE_CHANGED"),
+    ("finished", "REPLAN_TASK_FINISHED"), ("invalid", "REPLAN_INVALID_INPUT"),
+])
+def test_create_guards(db_session, context, case, code):
+    _, outsider, project, plan, task, other_task = context
+    args = {}
+    if case == "outsider":
+        args["user_id"] = outsider.id
+    elif case == "deleted":
+        project.deleted_at = NOW
+    elif case == "unstarted":
+        plan.locked_at = None
+    elif case == "wrong_plan":
+        args["base_plan_id"] = other_task.plan_id
+    elif case == "foreign_task":
+        args["diff"] = changes(other_task)
+    elif case == "stale_date":
+        task.scheduled_date = date(2026, 12, 2)
+    elif case == "finished":
+        task.status, task.completed_at = "PASSED", NOW
+    else:
+        args["reason"] = " "
     db_session.commit()
     with pytest.raises(HTTPException) as error:
-        create_proposal(db_session, user, project, plan)
-    assert error.value.detail["code"] == "PLAN_NOT_STARTED"
-    outsider = User(username="replan-outsider", password_hash="test-password")
-    db_session.add(outsider)
-    db_session.commit()
-    with pytest.raises(HTTPException) as error:
-        replan_service.create_replan_proposal(
-            db_session, project_id=project.id, user_id=outsider.id,
-            base_plan_id=plan.id, trigger_code="MANUAL", reason="cross user",
-            proposed_content=payload()[0], diff=payload()[1],
-        )
-    assert error.value.status_code == 404
-
-def test_accept_reject_does_not_replace_plan(db_session: Session) -> None:
-    user, project, plan, version = context(db_session, "decision")
-    proposal = create_proposal(db_session, user, project, version)
-    before = db_session.scalar(
-        select(func.count())
-        .select_from(LearningPlan)
-        .where(LearningPlan.id == plan.id)
-    )
-    accepted, accepted_event = replan_service.accept_replan_proposal(
-        db_session,
-        proposal_id=proposal.id,
-        user_id=user.id,
-        decision_note="record decision only",
-    )
-    after = db_session.scalar(
-        select(func.count())
-        .select_from(LearningPlan)
-        .where(LearningPlan.id == plan.id)
-    )
-    assert accepted.status == ReplanProposalStatus.ACCEPTED.value
-    assert accepted_event.event_type == AuditEventType.PROPOSAL_ACCEPTED.value
-    assert after == before
-
-    user2, project2, _, version2 = context(db_session, "reject")
-    proposal2 = create_proposal(db_session, user2, project2, version2)
-    rejected, rejected_event = replan_service.reject_replan_proposal(
-        db_session,
-        proposal_id=proposal2.id,
-        user_id=user2.id,
-        decision_note="keep current",
-    )
-    assert rejected.status == ReplanProposalStatus.REJECTED.value
-    assert rejected_event.event_type == AuditEventType.PROPOSAL_REJECTED.value
-
-
-def test_decided_proposal_and_queries(db_session: Session) -> None:
-    user, project, _, version = context(db_session, "query")
-    proposal = create_proposal(db_session, user, project, version)
-    replan_service.accept_replan_proposal(
-        db_session,
-        proposal_id=proposal.id,
-        user_id=user.id,
-        decision_note="accepted",
-    )
-    with pytest.raises(HTTPException) as error:
-        replan_service.reject_replan_proposal(
-            db_session,
-            proposal_id=proposal.id,
-            user_id=user.id,
-            decision_note="repeat",
-        )
-    assert error.value.detail["code"] == "REPLAN_PROPOSAL_STATE_CONFLICT"
-    assert (
-        replan_service.list_replan_proposals(
-            db_session, project_id=project.id, user_id=user.id
-        )[0].id
-        == proposal.id
-    )
-
-
-def test_database_constraints(db_session: Session) -> None:
-    user, project, _, version = context(db_session, "constraints")
-    db_session.add(
-        ReplanProposal(
-            project_id=project.id,
-            base_plan_id=version.id,
-            created_by_user_id=user.id,
-            trigger_code="MANUAL",
-            reason="invalid pending",
-            proposed_content={"tasks": []},
-            diff={"added": [], "removed": [], "moved": [], "changed": []},
-            status=ReplanProposalStatus.PENDING.value,
-            decided_by_user_id=user.id,
-            decided_at=now(),
-            decision_note="must be empty",
-        )
-    )
-    with pytest.raises(IntegrityError):
-        db_session.commit()
-    db_session.rollback()
-
-    db_session.add(
-        ReplanProposal(
-            project_id=project.id,
-            base_plan_id=version.id,
-            created_by_user_id=user.id,
-            trigger_code="MANUAL",
-            reason="invalid status",
-            proposed_content={"tasks": []},
-            diff={"added": [], "removed": [], "moved": [], "changed": []},
-            status="UNKNOWN",
-        )
-    )
-    with pytest.raises(IntegrityError):
-        db_session.commit()
-    db_session.rollback()
-
-
-def test_audit_event_constraint(db_session: Session) -> None:
-    user, project, _, version = context(db_session, "event")
-    proposal = create_proposal(db_session, user, project, version)
-    db_session.add(
-        AuditEvent(
-            project_id=project.id,
-            proposal_id=proposal.id,
-            actor_user_id=user.id,
-            event_type="UNKNOWN",
-            payload={"bad": True},
-        )
-    )
-    with pytest.raises(IntegrityError):
-        db_session.commit()
-    db_session.rollback()
-
-
-def test_audit_is_append_only() -> None:
-    assert not hasattr(replan_repository, "update_audit_event")
-    assert not hasattr(replan_repository, "delete_audit_event")
-    assert not hasattr(replan_service, "update_audit_event")
-    assert not hasattr(replan_service, "delete_audit_event")
-
-
-def test_create_transaction_rolls_back(
-    db_session: Session, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    user, project, _, version = context(db_session, "rollback-create")
-
-    def fail_audit(*args: object, **kwargs: object) -> object:
-        raise RuntimeError("audit failed")
-
-    monkeypatch.setattr(replan_repository, "add_audit_event", fail_audit)
-    with pytest.raises(RuntimeError):
-        create_proposal(db_session, user, project, version)
+        create(db_session, context, **args)
+    assert error.value.detail["code"] == code
     assert db_session.scalar(select(ReplanProposal)) is None
-    assert db_session.scalar(select(AuditEvent)) is None
 
 
-def test_decision_transaction_rolls_back(
-    db_session: Session, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    user, project, _, version = context(db_session, "rollback-decision")
-    proposal = create_proposal(db_session, user, project, version)
-
-    def fail_audit(*args: object, **kwargs: object) -> object:
-        raise RuntimeError("audit failed")
-
-    monkeypatch.setattr(replan_repository, "add_audit_event", fail_audit)
-    with pytest.raises(RuntimeError):
-        replan_service.accept_replan_proposal(
-            db_session,
-            proposal_id=proposal.id,
-            user_id=user.id,
-            decision_note="rollback",
-        )
-    db_session.expire_all()
-    stored = db_session.get(ReplanProposal, proposal.id)
-    assert stored is not None
-    assert stored.status == ReplanProposalStatus.PENDING.value
-    assert (
-        db_session.scalar(
-            select(func.count())
-            .select_from(AuditEvent)
-            .where(AuditEvent.proposal_id == proposal.id)
-        )
-        == 1
-    )
+def test_read_decide_ownership_and_accept_rechecks_date(db_session, context):
+    proposal = create(db_session, context)
+    owner, outsider, project, _, task, _ = context
+    for operation in (service.get_replan_proposal, service.accept_replan_proposal, service.reject_replan_proposal):
+        with pytest.raises(HTTPException) as error:
+            operation(db_session, proposal_id=proposal.id, user_id=outsider.id)
+        assert error.value.status_code == 404
+    with pytest.raises(HTTPException) as error:
+        service.list_replan_proposals(db_session, project_id=project.id, user_id=outsider.id)
+    assert error.value.status_code == 404
+    task.scheduled_date = date(2026, 12, 5)
+    db_session.commit()
+    with pytest.raises(HTTPException) as error:
+        service.accept_replan_proposal(db_session, proposal_id=proposal.id, user_id=owner.id)
+    assert error.value.detail["code"] == "REPLAN_DATE_CHANGED"
+    assert proposal.status == "PENDING"
+    assert service.reject_replan_proposal(db_session, proposal_id=proposal.id, user_id=owner.id).status == "REJECTED"
 
 
-def test_audit_query_ownership(db_session: Session) -> None:
-    owner, project, _, version = context(db_session, "audit-owner")
-    outsider, other_project, _, other_version = context(db_session, "audit-other")
-    _create = create_proposal
-    _create(db_session, owner, project, version)
-    _create(db_session, outsider, other_project, other_version)
-    assert (
-        len(
-            replan_service.list_audit_events(
-                db_session, project_id=project.id, user_id=owner.id
-            )
-        )
-        == 1
-    )
+def test_creation_and_decision_rollback(db_session, context, monkeypatch):
+    def fail():
+        raise RuntimeError("commit failed")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(db_session, "commit", fail)
+        with pytest.raises(RuntimeError, match="commit failed"):
+            create(db_session, context)
+    assert db_session.scalar(select(ReplanProposal)) is None
+    proposal = create(db_session, context)
+    with monkeypatch.context() as patch:
+        patch.setattr(db_session, "commit", fail)
+        with pytest.raises(RuntimeError, match="commit failed"):
+            service.accept_replan_proposal(db_session, proposal_id=proposal.id, user_id=context[0].id)
+    db_session.refresh(proposal)
+    assert proposal.status == "PENDING" and proposal.decided_at is None
+
+
+def test_decision_database_constraint(db_session, context):
+    proposal = create(db_session, context)
+    proposal.status = "ACCEPTED"
+    with pytest.raises(IntegrityError):
+        db_session.commit()
+    db_session.rollback()
+    proposal.decided_at = NOW
+    with pytest.raises(IntegrityError):
+        db_session.commit()
+    db_session.rollback()
