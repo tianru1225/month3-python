@@ -32,7 +32,6 @@ router = APIRouter(prefix="/materials", tags=["materials"])
 async def upload_material(
     name: Annotated[str, Form(min_length=1, max_length=120)],
     file: Annotated[UploadFile, File()],
-    description: Annotated[str | None, Form(max_length=5000)] = None,
     db: Session = Depends(get_db),
     current_user: User = Depends(get_current_user),
 ) -> MaterialUploadResponse:
@@ -44,7 +43,6 @@ async def upload_material(
         db,
         user_id=current_user.id,
         name=name,
-        description=description,
         filename=file.filename or "",
         content_type=file.content_type or "",
         content=content,

@@ -19,5 +19,4 @@ def test_learning_project_persists_owner_name_and_timestamps(db_session) -> None
     assert saved.user_id == user.id
     assert saved.name == "FastAPI 学习项目"
     assert saved.created_at is not None
-    assert saved.updated_at is not None
     assert saved.deleted_at is None

@@ -8,7 +8,6 @@ from app.models.material import MaterialFormat, ParseStatus
 class MaterialUploadResponse(BaseModel):
     material_id: int
     name: str
-    description: str | None
     original_filename: str
     normalized_format: MaterialFormat
     mime_type: str

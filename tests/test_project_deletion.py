@@ -75,7 +75,7 @@ def learning_context(client, db_session, tmp_path, monkeypatch):
         learning_task_service.transition_task_status(db, plan_id=plan.id, task_id=task.id, user_id=user.id, target_status=state)
     task_path = f"/plans/{plan.id}/tasks/{task.id}"
     assert client.post(task_path + "/evidence", headers=headers,
-        json={"evidence_type": "TEXT_ANSWER", "text_content": "A variable holds a value."}).status_code == 201
+        json={"text_content": "A variable holds a value."}).status_code == 201
     response = client.post(task_path + "/evaluate", headers=headers)
     assert response.status_code == 200 and response.json()["task_status"] == "PASSED"
     evaluation_id = response.json()["evaluation"]["id"]
@@ -131,7 +131,7 @@ def test_deleted_project_blocks_http_and_retains_data(client, db_session, learni
     assert client.post(base + "/knowledge-nodes", headers=headers,
         json={"title": "Blocked", "description": "Blocked", "difficulty": 1}).status_code == 404
     assert client.post(c["task_path"] + "/evidence", headers=headers,
-        json={"evidence_type": "TEXT_ANSWER", "text_content": "Blocked"}).status_code == 404
+        json={"text_content": "Blocked"}).status_code == 404
     assert client.post(c["task_path"] + "/evaluate", headers=headers).status_code == 404
     assert before == [db_session.scalar(select(func.count()).select_from(model)) for model in models]
     assert c["file"].read_bytes() == b"# Notes\n\nKeep this file.\n"
@@ -163,7 +163,6 @@ def test_deleted_project_blocks_services(client, db_session, learning_context):
         partial(learning_task_service.create_task, db, **plan, payload=_task_payload(3)),
         partial(learning_task_service.transition_task_status, db, **plan, task_id=c["task_id"], target_status=TaskStatus.IN_PROGRESS),
         partial(evaluation_service.get_evaluation, db, **evaluation),
-        partial(evaluation_service.finalize_evaluation, db, **evaluation),
         partial(mastery_service.record_evaluation_mastery, db, **evaluation, knowledge_node_id=c["node_id"]),
         partial(mastery_service.get_mastery_history, db, **mastery),
         partial(mastery_service.list_review_items, db, **project),

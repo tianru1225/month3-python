@@ -4,14 +4,9 @@ import sys
 from datetime import date, datetime, timedelta, timezone
 
 import pytest
-from sqlalchemy import MetaData, create_engine, inspect, null, select, text
+from sqlalchemy import MetaData, create_engine, inspect, null, select
 from sqlalchemy.engine import make_url
 from sqlalchemy.exc import IntegrityError
-from sqlalchemy.orm import Session
-
-from app.db.base import Base
-from app.models.mastery import MasteryRecord, ReviewItem
-from app.models.replan import ReplanProposal
 
 
 def migrate(url: str, *args: str) -> None:
@@ -73,47 +68,39 @@ def test_postgres_migration_and_constraints():
         assert inspect(engine).get_table_names() == [], "test requires a fresh empty database"
         migrate(raw, "upgrade", "e73a1b9c406f")
         project, plan, record_id, item_id, now = seed_old_schema(engine)
-        migrate(raw, "upgrade", "head")
-        migrate(raw, "check")
+        # This is a historical migration test: stop at A, independent of current ORM.
+        migrate(raw, "upgrade", "f84b2c0d517a")
         inspector = inspect(engine)
         tables = set(inspector.get_table_names()) - {"alembic_version"}
-        assert tables == set(Base.metadata.tables) and len(tables) == 17
+        assert len(tables) == 17 and "audit_events" not in tables
         assert sum(len(inspector.get_columns(name)) for name in tables) == 150
-        for name, table in Base.metadata.tables.items():
-            assert {c["name"] for c in inspector.get_columns(name)} == set(table.columns.keys())
-        with Session(engine) as db:
-            record = db.get(MasteryRecord, record_id)
-            item = db.get(ReviewItem, item_id)
-            assert record is not None and item is not None
-            assert (item.mastery_score, item.mastery_level, item.interval_days) == (20, "NOVICE", 7)
-            assert item.status == "COMPLETED" and item.last_reviewed_at == now
-            assert item.next_review_at == now + timedelta(days=9)
-            assert db.scalar(select(ReplanProposal)) is None
-            assert db.scalar(text("SELECT count(*) FROM users")) == 1
-            assert db.scalar(text("SELECT count(*) FROM evidence")) == 1
-            assert db.scalar(text("SELECT count(*) FROM evaluations")) == 1
-            # 新提案可保存，默认PENDING；决定时间约束仍生效。
-            proposal = ReplanProposal(project_id=project, base_plan_id=plan,
-                trigger_code="USER_REQUEST", reason="New fixture", diff={"changes": []})
-            db.add(proposal)
-            db.commit()
-            proposal.status = "ACCEPTED"
-            with pytest.raises(IntegrityError):
-                db.commit()
-            db.rollback()
-            proposal.status, proposal.decided_at = "ACCEPTED", now
-            db.commit()
-            item.status, item.last_reviewed_at = "COMPLETED", None
-            with pytest.raises(IntegrityError):
-                db.commit()
-            db.rollback()
-            item.last_record_id = 999999
-            with pytest.raises(IntegrityError):
-                db.commit()
-            db.rollback()
-            record.score_after = 101
-            with pytest.raises(IntegrityError):
-                db.commit()
-            db.rollback()
+        meta = MetaData()
+        meta.reflect(engine)
+        records, items, proposals = (meta.tables[name] for name in
+            ("mastery_records", "review_items", "replan_proposals"))
+        with engine.begin() as conn:
+            record = conn.execute(select(records).where(records.c.id == record_id)).mappings().one()
+            item = conn.execute(select(items).where(items.c.id == item_id)).mappings().one()
+            assert (record["score_after"], record["level_after"], record["interval_days"]) == (20, "NOVICE", 7)
+            assert item["last_record_id"] == record_id
+            assert item["status"] == "COMPLETED" and item["last_reviewed_at"] == now
+            assert item["next_review_at"] == now + timedelta(days=9)
+            assert conn.execute(select(proposals)).first() is None
+            for name in ("users", "evidence", "evaluations"):
+                assert len(conn.execute(select(meta.tables[name])).all()) == 1
+            proposal_id = conn.execute(proposals.insert().values(project_id=project, base_plan_id=plan,
+                trigger_code="USER_REQUEST", reason="New fixture", diff={"changes": []},
+                status="PENDING", created_at=now).returning(proposals.c.id)).scalar_one()
+        invalid = [
+            proposals.update().where(proposals.c.id == proposal_id).values(status="ACCEPTED"),
+            items.update().where(items.c.id == item_id).values(last_reviewed_at=None),
+            items.update().where(items.c.id == item_id).values(last_record_id=999999),
+            records.update().where(records.c.id == record_id).values(score_after=101),
+        ]
+        for statement in invalid:
+            with pytest.raises(IntegrityError), engine.begin() as conn:
+                conn.execute(statement)
+        with engine.begin() as conn:
+            conn.execute(proposals.update().where(proposals.c.id == proposal_id).values(status="ACCEPTED", decided_at=now))
     finally:
         engine.dispose()

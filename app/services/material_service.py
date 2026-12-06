@@ -58,13 +58,6 @@ def _normalize_name(name: str) -> str:
     return normalized
 
 
-def _normalize_description(description: str | None) -> str | None:
-    if description is None:
-        return None
-    normalized = description.strip()
-    return normalized or None
-
-
 def _validate_filename(filename: str) -> tuple[str, str]:
     if (
         not filename
@@ -106,13 +99,11 @@ def upload_material_or_raise(
     *,
     user_id: int,
     name: str,
-    description: str | None,
     filename: str,
     content_type: str,
     content: bytes,
 ) -> MaterialUploadResponse:
     normalized_name = _normalize_name(name)
-    normalized_description = _normalize_description(description)
     original_filename, extension = _validate_filename(filename)
     normalized_content_type = _validate_content_type(extension, content_type)
     if not content:
@@ -146,7 +137,6 @@ def upload_material_or_raise(
             db,
             user_id=user_id,
             name=normalized_name,
-            description=normalized_description,
             original_filename=original_filename,
             normalized_format=MaterialFormat.MARKDOWN.value,
             mime_type=normalized_content_type,
@@ -166,7 +156,6 @@ def upload_material_or_raise(
     return MaterialUploadResponse(
         material_id=material.id,
         name=material.name,
-        description=material.description,
         original_filename=material.original_filename,
         normalized_format=MaterialFormat(material.normalized_format),
         mime_type=material.mime_type,

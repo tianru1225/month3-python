@@ -7,12 +7,12 @@ from app.core.material_state import transition_parse_status
 
 
 def create_material_upload(
-    db: Session, *, user_id: int, name: str, description: str | None,
+    db: Session, *, user_id: int, name: str,
     original_filename: str, normalized_format: str, mime_type: str,
     size_bytes: int, content_hash: str, storage_object_key: str,
 ) -> Material:
     material = Material(
-        user_id=user_id, name=name, description=description,
+        user_id=user_id, name=name,
         original_filename=original_filename, normalized_format=normalized_format,
         mime_type=mime_type, size_bytes=size_bytes, content_hash=content_hash,
         storage_object_key=storage_object_key, parse_status=ParseStatus.UPLOADED.value,

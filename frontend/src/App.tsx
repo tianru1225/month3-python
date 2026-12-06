@@ -742,10 +742,11 @@ function EvidenceModal({ task, token, savedEvidence, onClose, onExampleSubmit, o
   const submit = async (event: FormEvent) => {
     event.preventDefault();
     if (busy || !canSubmit) return;
-    const payload: EvidenceSubmission = mode === "TEXT_ANSWER"
+    const payload: EvidenceSubmission = !onExampleSubmit || mode === "TEXT_ANSWER"
       ? { evidence_type: "TEXT_ANSWER", text_content: text.trim() }
       : { evidence_type: "TEST_REPORT", test_report: { command: command.trim(), exit_code: Number(exitCode), summary: summary.trim(), checks: [{ name: "用户提交的检查", status: Number(exitCode) === 0 ? "PASSED" : "FAILED", details: summary.trim() }] } };
-    if (!submitted && (mode === "TEXT_ANSWER" ? !text.trim() : !command.trim() || !summary.trim())) { setMessage("请填写完整的证据内容。"); return; }
+    if (!submitted && (!onExampleSubmit || mode === "TEXT_ANSWER" ? !text.trim() : !command.trim() || !summary.trim())) { setMessage("请填写完整的证据内容。"); return; }
+    if (!onExampleSubmit && text.trim().length > 20000) { setMessage("答案不能超过 20000 个字符。"); return; }
     setBusy(true);
     setMessage("");
     try {
@@ -754,7 +755,7 @@ function EvidenceModal({ task, token, savedEvidence, onClose, onExampleSubmit, o
       else {
         const path = `/plans/${task.plan_id}/tasks/${task.id}`;
         if (!submitted) {
-          await postJson(`${path}/evidence`, payload, token);
+          await postJson(`${path}/evidence`, { text_content: text.trim() }, token);
           setSubmitted(true);
           setStatus("SUBMITTED");
           onResult?.("SUBMITTED");
@@ -771,10 +772,11 @@ function EvidenceModal({ task, token, savedEvidence, onClose, onExampleSubmit, o
   return <SimpleModal title={task.title} description={task.objective} onClose={close}>
     <div className="evidence-task-summary"><span className={`status-pill status-${status.toLowerCase()}`} role="status">{statusLabel(status)}</span><p>交付内容：{task.deliverable}</p><ul>{task.acceptance_criteria.map((item, index) => <li key={index}>{item}</li>)}</ul></div>
     {onExampleSubmit && <p className="example-note">示例规则：非空文本通过；测试报告须退出码为 0。此处不执行命令，也不评判答案内容的正确性。</p>}
+    {!onExampleSubmit && <p className="example-note">当前仍是过渡格式验收：只检查答案非空，不判断知识正确性。模型批改尚未接入；请把代码、解释及运行输出一起填写，不会执行其中的命令。</p>}
     {status === "PASSED" ? <p className="evidence-success" role="status"><CheckCircle2 size={18} />任务已通过，继续下一步吧。</p> : <form className="evidence-form" onSubmit={submit}>
       {!submitted && canSubmit && <>
-        <div className="segmented evidence-switch"><button className={mode === "TEXT_ANSWER" ? "active" : ""} type="button" disabled={busy} onClick={() => setMode("TEXT_ANSWER")}>文本答案</button><button className={mode === "TEST_REPORT" ? "active" : ""} type="button" disabled={busy} onClick={() => setMode("TEST_REPORT")}>测试报告</button></div>
-        <fieldset className="evidence-fields" disabled={busy}>{mode === "TEXT_ANSWER" ? <label>答案内容<textarea autoFocus rows={7} value={text} onChange={(event) => setText(event.target.value)} placeholder="写出你的理解、过程和关键结果…" required /></label> : <div className="form-grid"><label>执行命令<input value={command} onChange={(event) => setCommand(event.target.value)} required /></label><label>退出码<input type="number" min="0" max="255" step="1" value={exitCode} onChange={(event) => setExitCode(event.target.value)} required /></label><label className="span-2">测试摘要<textarea rows={5} value={summary} onChange={(event) => setSummary(event.target.value)} required /></label></div>}</fieldset>
+        {onExampleSubmit && <div className="segmented evidence-switch"><button className={mode === "TEXT_ANSWER" ? "active" : ""} type="button" disabled={busy} onClick={() => setMode("TEXT_ANSWER")}>文本答案</button><button className={mode === "TEST_REPORT" ? "active" : ""} type="button" disabled={busy} onClick={() => setMode("TEST_REPORT")}>测试报告</button></div>}
+        <fieldset className="evidence-fields" disabled={busy}>{!onExampleSubmit || mode === "TEXT_ANSWER" ? <label>答案内容<textarea autoFocus rows={7} maxLength={20000} value={text} onChange={(event) => setText(event.target.value)} placeholder="写出你的理解、代码和运行结果…" required /></label> : <div className="form-grid"><label>执行命令<input value={command} onChange={(event) => setCommand(event.target.value)} required /></label><label>退出码<input type="number" min="0" max="255" step="1" value={exitCode} onChange={(event) => setExitCode(event.target.value)} required /></label><label className="span-2">测试摘要<textarea rows={5} value={summary} onChange={(event) => setSummary(event.target.value)} required /></label></div>}</fieldset>
       </>}
       {submitted && <p role="status">证据已保存，继续评价即可，无需重复提交。</p>}
       {status === "REVISION_REQUIRED" && <p className="form-error" role="status">{onExampleSubmit ? "需要修订，请检查答案或测试结果后重新提交。" : "需要修订。真实任务须先通过后端重新进入进行中状态；浏览器状态迁移入口尚待接入。"}</p>}

@@ -11,13 +11,11 @@ export type Project = {
   id: number;
   name: string;
   created_at: string;
-  updated_at: string;
 };
 
 export type MaterialUpload = {
   material_id: number;
   name: string;
-  description: string | null;
   original_filename: string;
   normalized_format: string;
   mime_type: string;
@@ -80,9 +78,9 @@ export type TodayTasks = {
 export type EvidenceAcceptance = {
   evidence: Record<string, unknown>;
   evaluation: {
-    rule_status: string;
-    rule_result: Record<string, unknown>;
+    model_result: Record<string, unknown> | null;
     final_decision: string | null;
+    finalized_at: string | null;
   };
   task_status: string;
 };
@@ -183,13 +181,11 @@ export async function uploadMaterial(
   token: string,
   name: string,
   file: File,
-  description: string,
   signal?: AbortSignal,
 ): Promise<MaterialUpload> {
   const form = new FormData();
   form.append("name", name);
   form.append("file", file);
-  if (description.trim()) form.append("description", description.trim());
   const response = await fetch(apiBaseUrl + "/materials", {
     method: "POST",
     headers: { Accept: "application/json", Authorization: `Bearer ${token}` },

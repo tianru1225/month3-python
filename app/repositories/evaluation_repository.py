@@ -19,100 +19,32 @@ def get_by_evidence_id(db: Session, *, evidence_id: int) -> Evaluation | None:
 
 
 def get_owned_evidence_context(
-    db: Session,
-    *,
-    evidence_id: int,
-    user_id: int,
+    db: Session, *, evidence_id: int, user_id: int,
 ) -> tuple[Evidence, LearningTask, LearningPlan] | None:
-    row = db.execute(
-        select(Evidence, LearningTask, LearningPlan)
-        .join(
-            LearningTask,
-            (LearningTask.id == Evidence.task_id)
-            & (LearningTask.plan_id == Evidence.plan_id),
-        )
+    row = db.execute(select(Evidence, LearningTask, LearningPlan)
+        .join(LearningTask, (LearningTask.id == Evidence.task_id) & (LearningTask.plan_id == Evidence.plan_id))
         .join(LearningPlan, LearningPlan.id == Evidence.plan_id)
         .join(LearningProject, LearningProject.id == LearningPlan.project_id)
-        .where(
-            Evidence.id == evidence_id,
-            LearningProject.user_id == user_id,
-            LearningProject.deleted_at.is_(None),
-        )
-    ).one_or_none()
+        .where(Evidence.id == evidence_id, LearningProject.user_id == user_id,
+               LearningProject.deleted_at.is_(None))).one_or_none()
     if row is None:
         return None
     evidence, task, plan = row
     return evidence, task, plan
 
 
-def get_latest_evidence_for_task(
-    db: Session,
-    *,
-    task_id: int,
-) -> Evidence | None:
-    return db.scalar(
-        select(Evidence)
-        .where(Evidence.task_id == task_id)
-        .order_by(Evidence.attempt_number.desc(), Evidence.id.desc())
-        .limit(1)
-    )
+def get_latest_evidence_for_task(db: Session, *, task_id: int) -> Evidence | None:
+    return db.scalar(select(Evidence).where(Evidence.task_id == task_id)
+        .order_by(Evidence.attempt_number.desc(), Evidence.id.desc()).limit(1))
 
 
-def add_evaluation(
-    db: Session,
-    *,
-    evidence_id: int,
-    rule_status: str,
-    rule_result: dict[str, object],
+def add_final_evaluation(
+    db: Session, *, evidence_id: int, decision: str, finalized_at: datetime,
 ) -> Evaluation:
     evaluation = Evaluation(
-        evidence_id=evidence_id,
-        rule_status=rule_status,
-        rule_result=rule_result,
+        evidence_id=evidence_id, model_result=None,
+        final_decision=decision, finalized_at=finalized_at,
     )
     db.add(evaluation)
-    db.flush()
-    return evaluation
-
-
-def set_model_suggestion(
-    db: Session,
-    evaluation: Evaluation,
-    *,
-    suggestion: dict[str, object],
-) -> Evaluation:
-    evaluation.model_suggestion = suggestion
-    db.flush()
-    return evaluation
-
-
-def set_human_decision(
-    db: Session,
-    evaluation: Evaluation,
-    *,
-    decision: str,
-    note: str,
-    user_id: int,
-    confirmed_at: datetime,
-) -> Evaluation:
-    evaluation.human_decision = decision
-    evaluation.human_note = note
-    evaluation.confirmed_by_user_id = user_id
-    evaluation.confirmed_at = confirmed_at
-    db.flush()
-    return evaluation
-
-
-def set_final_decision(
-    db: Session,
-    evaluation: Evaluation,
-    *,
-    decision: str,
-    user_id: int,
-    finalized_at: datetime,
-) -> Evaluation:
-    evaluation.final_decision = decision
-    evaluation.finalized_by_user_id = user_id
-    evaluation.finalized_at = finalized_at
     db.flush()
     return evaluation

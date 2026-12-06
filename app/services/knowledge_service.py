@@ -66,7 +66,6 @@ def _response(
         description=node.description,
         difficulty=node.difficulty,
         created_at=node.created_at,
-        updated_at=node.updated_at,
         prerequisite_node_ids=[edge.prerequisite_node_id for edge in edges],
         sources=[
             KnowledgeNodeSourceResponse.model_validate(source)

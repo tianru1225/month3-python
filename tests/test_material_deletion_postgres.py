@@ -39,7 +39,7 @@ def postgres_context(tmp_path, monkeypatch):
         db.commit()
         user_id, project_id = user.id, project.id
         item = material_service.upload_material_or_raise(
-            db, user_id=user_id, name="Race notes", description=None,
+            db, user_id=user_id, name="Race notes",
             filename="race.md", content_type="text/markdown", content=b"# Race\n\nbody\n",
         )
     try:

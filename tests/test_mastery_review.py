@@ -50,19 +50,14 @@ def evaluation(db, context, *, position=1, decision="PASSED", at=NOW, finalized=
     db.add(task)
     db.flush()
     answer = Evidence(
-        plan_id=plan.id, task_id=task.id, attempt_number=1, evidence_type="TEXT_ANSWER",
-        source_kind="USER", text_content="A named value", submitted_by_user_id=owner.id,
+        plan_id=plan.id, task_id=task.id, attempt_number=1,
+        text_content="A named value", submitted_by_user_id=owner.id,
     )
     db.add(answer)
     db.flush()
     result = Evaluation(
-        evidence_id=answer.id, rule_status="PASS", rule_result={"checks": []},
-        human_decision=decision if finalized else None,
-        human_note="Existing rule fixture" if finalized else None,
-        confirmed_by_user_id=owner.id if finalized else None,
-        confirmed_at=at if finalized else None,
+        evidence_id=answer.id, model_result=None,
         final_decision=decision if finalized else None,
-        finalized_by_user_id=owner.id if finalized else None,
         finalized_at=at if finalized else None,
     )
     db.add(result)

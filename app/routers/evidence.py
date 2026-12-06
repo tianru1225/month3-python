@@ -3,9 +3,8 @@ from sqlalchemy.orm import Session
 
 from app.deps.auth import get_current_user
 from app.deps.db import get_db
-from app.models.evidence import EvidenceSourceKind
 from app.models.user import User
-from app.schemas.evidence import EvidenceCreate, EvidenceResponse, EvidenceSourceContext
+from app.schemas.evidence import EvidenceCreate, EvidenceResponse
 from app.schemas.evidence_acceptance import EvidenceAcceptanceResponse
 from app.services.evidence_acceptance_service import evaluate_latest_evidence
 from app.services.evidence_service import submit_evidence
@@ -32,7 +31,6 @@ def create_task_evidence(
         task_id=task_id,
         user_id=current_user.id,
         payload=payload,
-        source=EvidenceSourceContext(kind=EvidenceSourceKind.USER),
     )
     return EvidenceResponse.model_validate(evidence)
 
@@ -40,7 +38,7 @@ def create_task_evidence(
 @router.post(
     "/{plan_id}/tasks/{task_id}/evaluate",
     response_model=EvidenceAcceptanceResponse,
-    summary="按确定性规则验收最新证据",
+    summary="过渡文本格式验收（尚未接入模型批改）",
 )
 def evaluate_task_evidence(
     plan_id: int,

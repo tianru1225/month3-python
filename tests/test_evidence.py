@@ -1,433 +1,111 @@
+from datetime import datetime, timezone
+
 import pytest
 from fastapi import HTTPException
-from pydantic import TypeAdapter, ValidationError
-from sqlalchemy import ForeignKeyConstraint
+from pydantic import ValidationError
+from sqlalchemy import select
 from sqlalchemy.exc import IntegrityError
-from sqlalchemy.orm import Session
 
-from app.models.evidence import Evidence, EvidenceSourceKind, EvidenceType
+from app.models.evidence import Evidence
 from app.models.learning_plan import LearningPlan
 from app.models.learning_project import LearningProject
-from app.models.learning_task import LearningTask, TaskStatus
+from app.models.learning_task import LearningTask
 from app.models.user import User
-from app.schemas.evidence import (
-    EvidenceCreate,
-    EvidenceSourceContext,
-    StructuredTestReport,
-    TestCheck as EvidenceTestCheck,
-    TestCheckStatus as EvidenceTestCheckStatus,
-    TestReportEvidenceCreate as EvidenceTestReportCreate,
-    TextEvidenceCreate,
-)
-from app.schemas.learning_plan import PlanCreate
-from app.schemas.learning_task import LearningTaskCreate
-from app.services import (
-    evidence_service,
-    learning_plan_service,
-    learning_task_service,
-)
+from app.schemas.evidence import EvidenceCreate
+from app.services import evidence_service as service
 
 
-def _context(
-    db_session: Session,
-    username: str,
-) -> tuple[User, LearningProject, LearningPlan, LearningPlan, LearningTask]:
-    user = User(username=username, password_hash="day136-test-placeholder")
-    db_session.add(user)
+@pytest.fixture
+def answer_context(db_session):
+    owner = User(username="answer-owner", password_hash="test-only")
+    other = User(username="answer-other", password_hash="test-only")
+    db_session.add_all([owner, other])
     db_session.flush()
-    project = LearningProject(
-        user_id=user.id,
-        name=f"{username} project",
-    )
+    project = LearningProject(user_id=owner.id, name="Answers")
     db_session.add(project)
+    db_session.flush()
+    plan = LearningPlan(project_id=project.id, content={}, locked_at=datetime.now(timezone.utc))
+    db_session.add(plan)
+    db_session.flush()
+    task = LearningTask(plan_id=plan.id, position=1, title="Explain", objective="Explain a variable",
+        instructions="Write", steps=["Write"], estimated_minutes=10, deliverable="Answer",
+        acceptance_criteria=["Explain"], status="IN_PROGRESS")
+    db_session.add(task)
     db_session.commit()
-    db_session.refresh(user)
-    db_session.refresh(project)
-    plan = version = learning_plan_service.create_plan(
-        db_session,
-        project_id=project.id,
-        user_id=user.id,
-        payload=PlanCreate(
-            content={},
-        ),
-    )
-    task = learning_task_service.create_task(
-        db_session,
-        plan_id=version.id,
-        user_id=user.id,
-        payload=LearningTaskCreate(
-            position=1,
-            title="Evidence task",
-            objective="Submit a result",
-            instructions="Complete and submit",
-            steps=["Complete", "Verify"],
-            estimated_minutes=30,
-            deliverable="A result",
-            acceptance_criteria=["Evidence is structured"],
-        ),
-    )
-    return user, project, plan, version, task
+    return owner, other, project, plan, task
 
 
-def _activate(
-    db_session: Session,
-    *,
-    user: User,
-    plan: LearningPlan,
-    version: LearningPlan,
-    task: LearningTask,
-) -> LearningTask:
-    learning_plan_service.start_plan(
-        db_session,
-        plan_id=plan.id, user_id=user.id,
-    )
-    for target in (TaskStatus.READY, TaskStatus.IN_PROGRESS):
-        task = learning_task_service.transition_task_status(
-            db_session,
-            plan_id=version.id,
-            task_id=task.id,
-            user_id=user.id,
-            target_status=target,
-        )
-    return task
+def submit(db, context, **overrides):
+    owner, _, _, plan, task = context
+    args = dict(plan_id=plan.id, task_id=task.id, user_id=owner.id, payload=EvidenceCreate(text_content=" Code and output "))
+    args.update(overrides)
+    return service.submit_evidence(db, **args)
 
 
-def _report() -> StructuredTestReport:
-    return StructuredTestReport(
-        command="pytest -q",
-        exit_code=0,
-        summary="All selected tests passed",
-        checks=[
-            EvidenceTestCheck(
-                name="unit tests",
-                status=EvidenceTestCheckStatus.PASSED,
-            ),
-            EvidenceTestCheck(
-                name="lint",
-                status=EvidenceTestCheckStatus.SKIPPED,
-                details="not part of this run",
-            ),
-        ],
-        duration_ms=1200,
-    )
-
-
-@pytest.mark.parametrize(
-    "payload",
-    [
-        {"evidence_type": "TEXT_ANSWER", "text_content": " "},
-        {"evidence_type": "TEST_REPORT", "test_report": {"command": "x"}},
-        {"evidence_type": "UNKNOWN", "text_content": "answer"},
-    ],
-)
-def test_evidence_payload_schema_rejects_invalid_data(
-    payload: dict[str, object],
-) -> None:
+@pytest.mark.parametrize("payload", [{}, {"text_content": " "}, {"text_content": "a" * 20001},
+    {"text_content": "x", "evidence_type": "TEXT_ANSWER"}, {"text_content": "x", "source_kind": "USER"},
+    {"test_report": {"exit_code": 0}}])
+def test_invalid_or_retired_input(payload):
     with pytest.raises(ValidationError):
-        TypeAdapter(EvidenceCreate).validate_python(payload)
+        EvidenceCreate.model_validate(payload)
 
 
-@pytest.mark.parametrize(
-    "payload",
-    [
-        {"kind": "USER", "reference": "should-not-exist"},
-        {"kind": "AUTOMATION"},
-        {"kind": "AUTOMATION", "reference": " "},
-    ],
-)
-def test_source_context_rejects_inconsistent_reference(
-    payload: dict[str, object],
-) -> None:
-    with pytest.raises(ValidationError):
-        EvidenceSourceContext.model_validate(payload)
+def test_text_submission_and_new_attempt(db_session, answer_context):
+    result = submit(db_session, answer_context)
+    assert result.text_content == "Code and output" and result.attempt_number == 1
+    task = answer_context[4]
+    assert task.status == "SUBMITTED"
+    with pytest.raises(HTTPException) as error:
+        submit(db_session, answer_context)
+    assert error.value.status_code == 409
+    # Fixture for the existing revision transition, not a public state bypass.
+    task.status = "REVISION_REQUIRED"
+    db_session.commit()
+    from app.models.learning_task import TaskStatus
+    from app.services.learning_task_service import transition_task_status
+    transition_task_status(db_session, plan_id=task.plan_id, task_id=task.id,
+        user_id=answer_context[0].id, target_status=TaskStatus.IN_PROGRESS)
+    revised = submit(db_session, answer_context, payload=EvidenceCreate(text_content="Revised"))
+    assert revised.attempt_number == 2 and result.text_content == "Code and output"
+    assert len(service.list_task_evidence(db_session, plan_id=task.plan_id, task_id=task.id,
+        user_id=answer_context[0].id)) == 2
 
 
-def test_submit_text_evidence_appends_and_submits_task(db_session: Session) -> None:
-    user, _, plan, version, task = _context(db_session, "day136-text")
-    task = _activate(
-        db_session,
-        user=user,
-        plan=plan,
-        version=version,
-        task=task,
-    )
-
-    evidence = evidence_service.submit_evidence(
-        db_session,
-        plan_id=version.id,
-        task_id=task.id,
-        user_id=user.id,
-        payload=TextEvidenceCreate(text_content="  My answer  "),
-        source=EvidenceSourceContext(kind=EvidenceSourceKind.USER),
-    )
-
-    db_session.refresh(task)
-    assert evidence.evidence_type == EvidenceType.TEXT_ANSWER.value
-    assert evidence.text_content == "My answer"
-    assert evidence.test_report is None
-    assert evidence.attempt_number == 1
-    assert evidence.submitted_by_user_id == user.id
-    assert task.status == TaskStatus.SUBMITTED.value
+@pytest.mark.parametrize("case,code", [("other", 404), ("deleted", 404), ("unlocked", 409), ("ready", 409), ("missing", 404)])
+def test_submission_guards(db_session, answer_context, case, code):
+    _, other, project, plan, task = answer_context
+    args = {}
+    if case == "other":
+        args["user_id"] = other.id
+    elif case == "deleted":
+        project.deleted_at = datetime.now(timezone.utc)
+    elif case == "unlocked":
+        plan.locked_at = None
+    elif case == "ready":
+        task.status = "READY"
+    else:
+        args["task_id"] = 999999
+    db_session.commit()
+    with pytest.raises(HTTPException) as error:
+        submit(db_session, answer_context, **args)
+    assert error.value.status_code == code
+    assert db_session.scalar(select(Evidence)) is None
 
 
-def test_submit_structured_report_preserves_automation_source(
-    db_session: Session,
-) -> None:
-    user, _, plan, version, task = _context(db_session, "day136-report")
-    task = _activate(
-        db_session,
-        user=user,
-        plan=plan,
-        version=version,
-        task=task,
-    )
-
-    evidence = evidence_service.submit_evidence(
-        db_session,
-        plan_id=version.id,
-        task_id=task.id,
-        user_id=user.id,
-        payload=EvidenceTestReportCreate(test_report=_report()),
-        source=EvidenceSourceContext(
-            kind=EvidenceSourceKind.AUTOMATION,
-            reference="rq-job:day136-test",
-        ),
-    )
-
-    assert evidence.evidence_type == EvidenceType.TEST_REPORT.value
-    assert evidence.text_content is None
-    assert evidence.test_report is not None
-    assert evidence.test_report["command"] == "pytest -q"
-    assert evidence.test_report["checks"][0]["status"] == "PASSED"
-    assert evidence.source_kind == EvidenceSourceKind.AUTOMATION.value
-    assert evidence.source_ref == "rq-job:day136-test"
+def test_submission_rollback(db_session, answer_context, monkeypatch):
+    def fail(*args, **kwargs):
+        raise RuntimeError("transition failed")
+    monkeypatch.setattr(service, "transition_task_status", fail)
+    with pytest.raises(RuntimeError):
+        submit(db_session, answer_context)
+    assert db_session.scalar(select(Evidence)) is None
+    assert answer_context[4].status == "IN_PROGRESS"
 
 
-def test_revision_submission_appends_second_attempt(db_session: Session) -> None:
-    user, _, plan, version, task = _context(db_session, "day136-attempt")
-    task = _activate(
-        db_session,
-        user=user,
-        plan=plan,
-        version=version,
-        task=task,
-    )
-    first = evidence_service.submit_evidence(
-        db_session,
-        plan_id=version.id,
-        task_id=task.id,
-        user_id=user.id,
-        payload=TextEvidenceCreate(text_content="first answer"),
-        source=EvidenceSourceContext(kind=EvidenceSourceKind.USER),
-    )
-    for target in (TaskStatus.REVISION_REQUIRED, TaskStatus.IN_PROGRESS):
-        task = learning_task_service.transition_task_status(
-            db_session,
-            plan_id=version.id,
-            task_id=task.id,
-            user_id=user.id,
-            target_status=target,
-        )
-    second = evidence_service.submit_evidence(
-        db_session,
-        plan_id=version.id,
-        task_id=task.id,
-        user_id=user.id,
-        payload=TextEvidenceCreate(text_content="revised answer"),
-        source=EvidenceSourceContext(kind=EvidenceSourceKind.USER),
-    )
-
-    history = evidence_service.list_task_evidence(
-        db_session,
-        plan_id=version.id,
-        task_id=task.id,
-        user_id=user.id,
-    )
-    assert [item.id for item in history] == [first.id, second.id]
-    assert [item.attempt_number for item in history] == [1, 2]
-    assert [item.text_content for item in history] == [
-        "first answer",
-        "revised answer",
-    ]
-
-
-def test_unstarted_plan_and_wrong_task_status_reject_submission(db_session: Session) -> None:
-    user, _, _, plan, task = _context(db_session, "evidence-state")
-    for started, expected in ((False, "PLAN_NOT_STARTED"), (True, "TASK_NOT_ACCEPTING_EVIDENCE")):
-        if started:
-            learning_plan_service.start_plan(db_session, plan_id=plan.id, user_id=user.id)
-        with pytest.raises(HTTPException) as error:
-            evidence_service.submit_evidence(
-                db_session, plan_id=plan.id, task_id=task.id, user_id=user.id,
-                payload=TextEvidenceCreate(text_content="too early"),
-                source=EvidenceSourceContext(kind=EvidenceSourceKind.USER),
-            )
-        assert error.value.detail["code"] == expected
-
-def test_owner_and_task_scope_are_hidden(db_session: Session) -> None:
-    owner, _, plan, version, task = _context(db_session, "day136-owner")
-    other, _, _, _, _ = _context(db_session, "day136-other")
-    task = _activate(
-        db_session,
-        user=owner,
-        plan=plan,
-        version=version,
-        task=task,
-    )
-
-    with pytest.raises(HTTPException) as owner_error:
-        evidence_service.submit_evidence(
-            db_session,
-            plan_id=version.id,
-            task_id=task.id,
-            user_id=other.id,
-            payload=TextEvidenceCreate(text_content="forbidden"),
-            source=EvidenceSourceContext(kind=EvidenceSourceKind.USER),
-        )
-    assert owner_error.value.status_code == 404
-    assert owner_error.value.detail["code"] == "PLAN_NOT_FOUND"
-
-    with pytest.raises(HTTPException) as task_error:
-        evidence_service.list_task_evidence(
-            db_session,
-            plan_id=version.id,
-            task_id=task.id + 100_000,
-            user_id=owner.id,
-        )
-    assert task_error.value.status_code == 404
-    assert task_error.value.detail["code"] == "LEARNING_TASK_NOT_FOUND"
-
-
-def test_transition_failure_rolls_back_evidence(
-    db_session: Session,
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    user, _, plan, version, task = _context(db_session, "day136-rollback")
-    task = _activate(
-        db_session,
-        user=user,
-        plan=plan,
-        version=version,
-        task=task,
-    )
-
-    def fail_transition(*_: object, **__: object) -> LearningTask:
-        raise HTTPException(
-            status_code=409,
-            detail={"code": "TASK_STATUS_CONFLICT", "message": "conflict"},
-        )
-
-    monkeypatch.setattr(evidence_service, "transition_task_status", fail_transition)
-    with pytest.raises(HTTPException):
-        evidence_service.submit_evidence(
-            db_session,
-            plan_id=version.id,
-            task_id=task.id,
-            user_id=user.id,
-            payload=TextEvidenceCreate(text_content="must roll back"),
-            source=EvidenceSourceContext(kind=EvidenceSourceKind.USER),
-        )
-
-    assert (
-        evidence_service.list_task_evidence(
-            db_session,
-            plan_id=version.id,
-            task_id=task.id,
-            user_id=user.id,
-        )
-        == []
-    )
-    db_session.refresh(task)
-    assert task.status == TaskStatus.IN_PROGRESS.value
-
-
-def test_database_constraints_reject_invalid_payload_source_and_attempt(
-    db_session: Session,
-) -> None:
-    user, _, _, version, task = _context(db_session, "day136-db")
-    invalid_rows = [
-        Evidence(
-            plan_id=version.id,
-            task_id=task.id,
-            attempt_number=0,
-            evidence_type=EvidenceType.TEXT_ANSWER.value,
-            source_kind=EvidenceSourceKind.USER.value,
-            text_content="answer",
-            submitted_by_user_id=user.id,
-        ),
-        Evidence(
-            plan_id=version.id,
-            task_id=task.id,
-            attempt_number=1,
-            evidence_type=EvidenceType.TEXT_ANSWER.value,
-            source_kind=EvidenceSourceKind.USER.value,
-            text_content="answer",
-            test_report={"unexpected": True},
-            submitted_by_user_id=user.id,
-        ),
-        Evidence(
-            plan_id=version.id,
-            task_id=task.id,
-            attempt_number=1,
-            evidence_type=EvidenceType.TEST_REPORT.value,
-            source_kind=EvidenceSourceKind.AUTOMATION.value,
-            test_report={"command": "pytest"},
-            source_ref=None,
-            submitted_by_user_id=user.id,
-        ),
-    ]
-    for row in invalid_rows:
-        db_session.add(row)
+def test_text_and_attempt_constraints(db_session, answer_context):
+    answer = submit(db_session, answer_context)
+    for field, value in [("text_content", " "), ("text_content", None), ("attempt_number", 0)]:
+        setattr(answer, field, value)
         with pytest.raises(IntegrityError):
             db_session.commit()
         db_session.rollback()
-
-
-def test_composite_foreign_key_encodes_same_version_rule() -> None:
-    constraints = [
-        constraint
-        for constraint in Evidence.__table__.foreign_key_constraints
-        if isinstance(constraint, ForeignKeyConstraint)
-    ]
-    pairs = {
-        (
-            tuple(element.parent.name for element in constraint.elements),
-            tuple(element.target_fullname for element in constraint.elements),
-        )
-        for constraint in constraints
-    }
-    assert (
-        ("task_id", "plan_id"),
-        ("learning_tasks.id", "learning_tasks.plan_id"),
-    ) in pairs
-
-
-def test_database_rejects_duplicate_attempt(
-    db_session: Session,
-) -> None:
-    user, _, _, version, task = _context(db_session, "day136-duplicate")
-    first = Evidence(
-        plan_id=version.id,
-        task_id=task.id,
-        attempt_number=1,
-        evidence_type=EvidenceType.TEXT_ANSWER.value,
-        source_kind=EvidenceSourceKind.USER.value,
-        text_content="first attempt",
-        submitted_by_user_id=user.id,
-    )
-    db_session.add(first)
-    db_session.commit()
-
-    duplicate = Evidence(
-        plan_id=version.id,
-        task_id=task.id,
-        attempt_number=1,
-        evidence_type=EvidenceType.TEXT_ANSWER.value,
-        source_kind=EvidenceSourceKind.USER.value,
-        text_content="duplicate attempt",
-        submitted_by_user_id=user.id,
-    )
-    db_session.add(duplicate)
-    with pytest.raises(IntegrityError):
-        db_session.commit()
-    db_session.rollback()

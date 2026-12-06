@@ -164,7 +164,7 @@ export default function ProjectMaterials({ token, userId, projectId, onBusyChang
       if (source instanceof File) {
         const name = source.name.replace(/\.(md|markdown)$/i, "").trim().slice(0, 120) || "学习资料";
         const uploadFile = new File([source], source.name, { type: "text/markdown" });
-        const result = await uploadMaterial(token, name, uploadFile, "", controller.signal);
+        const result = await uploadMaterial(token, name, uploadFile, controller.signal);
         material = { material_id: result.material_id, name: result.name };
         // 上传响应已确认后马上保存 ID；绑定失败只重试绑定。
         savePending(material);

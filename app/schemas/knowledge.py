@@ -49,7 +49,6 @@ class KnowledgeNodeResponse(BaseModel):
     description: str
     difficulty: int
     created_at: datetime
-    updated_at: datetime
     prerequisite_node_ids: list[int]
     sources: list[KnowledgeNodeSourceResponse]
 
