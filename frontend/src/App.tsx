@@ -34,6 +34,7 @@ import {
 import { exampleDecision, exampleTaskCatalog, exampleTasks, localDate, readExampleProgress } from "./learningTasks";
 import type { EvidenceSubmission } from "./learningTasks";
 import LearningChat from "./LearningChat";
+import RealLearningWorkspace from "./RealLearningWorkspace";
 import ProjectMaterials from "./ProjectMaterials";
 import MaterialManager from "./MaterialManager";
 import ProjectPlanPanel from "./ProjectPlanPanel";
@@ -407,7 +408,9 @@ function Console({ user, token, onLogout }: { user: User; token: string; onLogou
               ? <p role="status">正在删除当前项目，学习会话已暂停…</p>
               : selectedProject
                 ? (exampleMode || (planId && !projectPlan.error)
-                  ? <LearningWorkspace key={`${user.id}:${projectId}:${exampleMode ? "example" : "real"}`} view={view} progressTab={progressTab} onNavigate={navigate} token={token} scope={`${user.id}.${projectId}`} projectId={projectId} today={targetDate} planId={planId} onPlanChange={setPlanId} tasks={tasks} loading={loading || taskLoading} error={taskError} onEvidence={setSelectedTask} />
+                  ? (exampleMode
+                    ? <LearningWorkspace key={`${user.id}:${projectId}:example`} view={view} progressTab={progressTab} onNavigate={navigate} token={token} scope={`${user.id}.${projectId}`} projectId={projectId} today={targetDate} planId={planId} onPlanChange={setPlanId} tasks={tasks} loading={loading || taskLoading} error={taskError} onEvidence={setSelectedTask} />
+                    : <RealLearningWorkspace key={`${user.id}:${projectId}:${planId}`} token={token} scope={`${user.id}.${projectId}`} projectId={selectedProject.id} planId={Number(planId)} view={view} today={targetDate} tasks={tasks} loading={taskLoading} error={taskError} onNavigate={navigate} onExample={() => setPlanId("")} onEvidence={setSelectedTask} onRefresh={loadTasks} />)
                   : <section className="surface-card plan-preview-summary">
                       <h2>{projectPlan.loading ? "正在查询学习计划…" : projectPlan.error ? "计划查询暂未成功" : discovered ? "先看看你的学习计划" : "准备好资料，开始这段学习"}</h2>
                       <p>{projectPlan.error || projectPlan.data?.generation.message || (discovered ? "浏览完整安排，满意后点击开始学习。" : "添加资料后可在计划预览中查看生成状态。")}</p>

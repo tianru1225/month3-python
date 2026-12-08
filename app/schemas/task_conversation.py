@@ -1,0 +1,59 @@
+from datetime import datetime
+from typing import Annotated, Literal
+from uuid import UUID
+
+from pydantic import BaseModel, ConfigDict, StringConstraints
+
+from app.schemas.today_task import TodayTaskResponse
+
+
+class EmptyAction(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+
+class TaskMessageCreate(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    request_id: UUID
+
+    content: Annotated[
+        str,
+        StringConstraints(
+            strip_whitespace=True,
+            min_length=1,
+            max_length=8000,
+        ),
+    ]
+
+
+class TaskMessageResponse(BaseModel):
+    id: int
+    role: str
+    content: str
+    request_id: str | None
+    reply_to_id: int | None
+    status: Literal["PENDING", "COMPLETE", "FAILED"]
+    error_message: str | None
+    created_at: datetime
+    updated_at: datetime
+    can_retry: bool
+
+
+class TaskConversationResponse(BaseModel):
+    task: TodayTaskResponse
+    conversation_id: int | None
+    messages: list[TaskMessageResponse]
+    next_before_id: int | None
+
+
+class TaskConversationItem(BaseModel):
+    conversation_id: int
+    task_id: int
+    title: str
+    status: str
+    created_at: datetime
+
+
+class TaskConversationList(BaseModel):
+    items: list[TaskConversationItem]
+    next_before_id: int | None

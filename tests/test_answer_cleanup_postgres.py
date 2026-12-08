@@ -7,7 +7,6 @@ from sqlalchemy.engine import make_url
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
-from app.db.base import Base
 from app.models.evaluation import Evaluation
 from app.models.evidence import Evidence
 from app.models.learning_task import LearningTask
@@ -66,14 +65,16 @@ def test_answer_cleanup_postgres():
                          "conversations", "messages", "replan_proposals"):
                 cols = [c for c in meta.tables[name].c if c.name not in dropped.get(name, set())]
                 preserved[name] = conn.execute(select(*cols).order_by(meta.tables[name].c.id)).all()
-        migrate(raw, "upgrade", "head")
-        migrate(raw, "check")
+        # Historical B migration stays fixed even after newer conversation migrations.
+        migrate(raw, "upgrade", "a95c3d1e628b")
         inspector = inspect(engine)
         tables = set(inspector.get_table_names()) - {"alembic_version"}
-        assert tables == set(Base.metadata.tables) and len(tables) == 17
+        assert len(tables) == 17 and "audit_events" not in tables
         assert sum(len(inspector.get_columns(n)) for n in tables) == 135
-        for name, table in Base.metadata.tables.items():
-            assert {c["name"] for c in inspector.get_columns(name)} == set(table.columns.keys())
+        assert {c["name"] for c in inspector.get_columns("evidence")} == {
+            "id", "plan_id", "task_id", "attempt_number", "text_content", "submitted_by_user_id", "submitted_at"}
+        assert {c["name"] for c in inspector.get_columns("evaluations")} == {
+            "id", "evidence_id", "model_result", "final_decision", "finalized_at", "created_at"}
         after = MetaData()
         after.reflect(engine)
         with engine.connect() as conn:

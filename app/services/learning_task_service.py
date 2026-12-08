@@ -131,6 +131,34 @@ def list_plan_tasks(
     return list_tasks(db, plan_id=plan_id)
 
 
+def start_task_for_learning(
+    db: Session, *, plan_id: int, task_id: int, user_id: int, commit: bool = True,
+) -> LearningTask:
+    """Use the existing state machine; its conversation can share this transaction."""
+    try:
+        plan = _get_owned_plan_or_raise(db, plan_id=plan_id, user_id=user_id, lock=True)
+        _require_started(plan)
+        task = get_task(db, plan_id=plan_id, task_id=task_id)
+        if task is None:
+            raise _error("LEARNING_TASK_NOT_FOUND", "learning task not found", 404)
+        if task.status in ("DRAFT", "READY", "REVISION_REQUIRED"):
+            states = list_prerequisite_statuses(db, plan_id=plan_id, task_id=task_id)
+            if any(value != "PASSED" for value in states):
+                raise _error("TASK_PREREQUISITES_INCOMPLETE", "请先完成前置任务。", 409)
+            if task.status == "DRAFT":
+                transition_task_status(db, plan_id=plan_id, task_id=task_id, user_id=user_id,
+                                       target_status=TaskStatus.READY, commit=False)
+            transition_task_status(db, plan_id=plan_id, task_id=task_id, user_id=user_id,
+                                   target_status=TaskStatus.IN_PROGRESS, commit=False)
+        # SUBMITTED/PASSED are opened for discussion without changing their result.
+        if commit:
+            db.commit()
+        return task
+    except Exception:
+        db.rollback()
+        raise
+
+
 def _would_create_cycle(
     edges: list[TaskPrerequisite],
     *,

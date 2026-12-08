@@ -276,7 +276,7 @@ function inlineText(text: string): ReactNode[] {
 }
 
 // 支持常用学习回答格式；所有内容作为 React 文本渲染，不插入模型返回的 HTML。
-function ChatContent({ content }: { content: string }) {
+export function ChatContent({ content }: { content: string }) {
   const lines = content.replace(/\r\n/g, "\n").split("\n");
   const blocks: ReactNode[] = [];
   let index = 0;

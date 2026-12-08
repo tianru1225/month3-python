@@ -22,6 +22,7 @@ from app.routers.project_materials import router as project_materials_router
 from app.routers.projects import router as projects_router
 from app.routers.rq_tasks import router as rq_tasks_router
 from app.routers.tasks import router as tasks_router
+from app.routers.task_conversations import router as task_conversations_router
 from app.routers.today_tasks import router as today_tasks_router
 from app.routers.users import router as users_router
 
@@ -82,3 +83,4 @@ app.include_router(auth_router)
 app.include_router(project_materials_router)
 app.include_router(knowledge_nodes_router)
 app.include_router(plan_lifecycle_router)
+app.include_router(task_conversations_router)
