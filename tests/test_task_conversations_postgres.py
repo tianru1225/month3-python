@@ -61,7 +61,7 @@ def test_postgres_task_conversation_migration(monkeypatch):
         inspector = inspect(engine)
         tables = set(inspector.get_table_names()) - {"alembic_version"}
         assert tables == set(Base.metadata.tables) and len(tables) == 17
-        assert sum(len(inspector.get_columns(n)) for n in tables) == 141
+        assert sum(len(inspector.get_columns(n)) for n in tables) == 142
         for name, table in Base.metadata.tables.items():
             assert {c["name"] for c in inspector.get_columns(name)} == set(table.columns.keys())
         async def reply(messages):

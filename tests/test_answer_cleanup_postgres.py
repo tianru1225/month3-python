@@ -11,7 +11,6 @@ from app.models.evaluation import Evaluation
 from app.models.evidence import Evidence
 from app.models.learning_task import LearningTask
 from app.schemas.evidence import EvidenceCreate
-from app.services.evaluation_service import evaluate_text_format
 from app.services.evidence_service import submit_evidence
 from tests.test_review_cleanup_postgres import migrate, seed_old_schema
 
@@ -89,11 +88,14 @@ def test_answer_cleanup_postgres():
             answer = submit_evidence(db, plan_id=plan_id, task_id=task_id, user_id=user_id,
                 payload=EvidenceCreate(text_content="New answer after cleanup"))
             assert answer.attempt_number == 1
-            result = evaluate_text_format(db, evidence_id=answer.id, user_id=user_id)
+            # Historical fixture: do not call the removed non-empty auto-pass service.
+            result = Evaluation(evidence_id=answer.id, model_result=None, final_decision="PASSED", finalized_at=now)
+            db.add(result)
+            task.status, task.completed_at = "PASSED", now
+            db.commit()
             assert result.final_decision == "PASSED" and result.model_result is None
             assert db.scalar(text("SELECT model_result IS NULL FROM evaluations WHERE id=:id"), {"id": result.id})
             assert task.status == "PASSED" and task.completed_at is not None
-            assert evaluate_text_format(db, evidence_id=answer.id, user_id=user_id).id == result.id
             answer_id = answer.id
             # Unique attempt, task/plan FK and answer checks remain real PG constraints.
             for values in ({"attempt_number": 1}, {"plan_id": plan_id + 99999},

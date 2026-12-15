@@ -4,7 +4,7 @@ from sqlalchemy.orm import Session
 from app.deps.auth import get_current_user
 from app.deps.db import get_db
 from app.models.user import User
-from app.schemas.task_conversation import EmptyAction, TaskMessageCreate
+from app.schemas.task_conversation import EmptyAction, TaskMessageCreate, TaskAnswerCreate
 from app.schemas.task_conversation import TaskConversationList, TaskConversationResponse
 from app.services import task_conversation_service as service
 
@@ -39,3 +39,10 @@ async def send_message(project_id: int, plan_id: int, task_id: int, payload: Tas
 async def retry_message(project_id: int, plan_id: int, task_id: int, message_id: int, payload: EmptyAction,
                         db: Session = Depends(get_db), user: User = Depends(get_current_user)):
     return await service.retry_task_message(db, project_id=project_id, plan_id=plan_id, task_id=task_id, user_id=user.id, message_id=message_id)
+
+
+@router.post("/tasks/{task_id}/answers", response_model=TaskConversationResponse)
+async def submit_answer(project_id: int, plan_id: int, task_id: int, payload: TaskAnswerCreate,
+                        db: Session = Depends(get_db), user: User = Depends(get_current_user)):
+    return await service.send_task_message(db, project_id=project_id, plan_id=plan_id, task_id=task_id,
+                                          user_id=user.id, payload=payload, answer=True)

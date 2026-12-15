@@ -20,6 +20,16 @@ from app.services import mastery_service as service
 NOW = datetime(2026, 12, 3, 8, tzinfo=timezone.utc)
 
 
+def test_format_acceptance_cannot_create_mastery(db_session, context):
+    result, _ = evaluation(db_session, context)
+    result.model_result = None
+    db_session.commit()
+    with pytest.raises(HTTPException) as error:
+        apply(db_session, context, result)
+    assert error.value.detail["code"] == "MASTERY_REQUIRES_MODEL_GRADE"
+    assert db_session.scalar(select(MasteryRecord)) is None
+
+
 @pytest.fixture
 def context(db_session):
     db = db_session
@@ -56,7 +66,7 @@ def evaluation(db, context, *, position=1, decision="PASSED", at=NOW, finalized=
     db.add(answer)
     db.flush()
     result = Evaluation(
-        evidence_id=answer.id, model_result=None,
+        evidence_id=answer.id, model_result={"schema_version": "task-grade-v1", "fixture": True},
         final_decision=decision if finalized else None,
         finalized_at=at if finalized else None,
     )

@@ -30,6 +30,7 @@ def _get_owned_task_or_raise(
 
 def submit_evidence(
     db: Session, *, plan_id: int, task_id: int, user_id: int, payload: EvidenceCreate,
+    commit: bool = True,
 ) -> Evidence:
     plan, task = _get_owned_task_or_raise(db, plan_id=plan_id, task_id=task_id, user_id=user_id)
     if plan.locked_at is None:
@@ -47,8 +48,9 @@ def submit_evidence(
             db, plan_id=plan_id, task_id=task.id, user_id=user_id,
             target_status=TaskStatus.SUBMITTED, commit=False,
         )
-        db.commit()
-        db.refresh(evidence)
+        if commit:
+            db.commit()
+            db.refresh(evidence)
         return evidence
     except IntegrityError as exc:
         db.rollback()

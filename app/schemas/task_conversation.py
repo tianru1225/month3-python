@@ -5,6 +5,8 @@ from uuid import UUID
 from pydantic import BaseModel, ConfigDict, StringConstraints
 
 from app.schemas.today_task import TodayTaskResponse
+from app.schemas.evidence import EvidenceResponse
+from app.schemas.evaluation import EvaluationResponse
 
 
 class EmptyAction(BaseModel):
@@ -37,6 +39,13 @@ class TaskMessageResponse(BaseModel):
     created_at: datetime
     updated_at: datetime
     can_retry: bool
+    evidence_id: int | None = None
+
+
+class TaskAnswerCreate(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    request_id: UUID
+    content: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=20000)]
 
 
 class TaskConversationResponse(BaseModel):
@@ -44,6 +53,8 @@ class TaskConversationResponse(BaseModel):
     conversation_id: int | None
     messages: list[TaskMessageResponse]
     next_before_id: int | None
+    latest_evidence: EvidenceResponse | None = None
+    latest_evaluation: EvaluationResponse | None = None
 
 
 class TaskConversationItem(BaseModel):

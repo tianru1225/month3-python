@@ -1,5 +1,6 @@
 from datetime import date
 from functools import partial
+from uuid import uuid4
 
 import pytest
 from fastapi import HTTPException
@@ -22,6 +23,8 @@ from app.services import (
     evaluation_service, learning_plan_service, learning_task_service, mastery_service,
     material_service, project_service, replan_service,
 )
+from app.services import answer_grading_service
+from tests.test_evaluation import attach_source, response as model_response
 
 
 def _login(client, username):
@@ -73,12 +76,17 @@ def learning_context(client, db_session, tmp_path, monkeypatch):
     learning_plan_service.start_plan(db, plan_id=plan.id, user_id=user.id)
     for state in (TaskStatus.READY, TaskStatus.IN_PROGRESS):
         learning_task_service.transition_task_status(db, plan_id=plan.id, task_id=task.id, user_id=user.id, target_status=state)
-    task_path = f"/plans/{plan.id}/tasks/{task.id}"
-    assert client.post(task_path + "/evidence", headers=headers,
-        json={"text_content": "A variable holds a value."}).status_code == 201
-    response = client.post(task_path + "/evaluate", headers=headers)
-    assert response.status_code == 200 and response.json()["task_status"] == "PASSED"
-    evaluation_id = response.json()["evaluation"]["id"]
+    task_path = f"/projects/{project_id}/plans/{plan.id}/tasks/{task.id}"
+    # Deletion regression uses the real grading path with a model test double.
+    attach_source(db, (user, user, db.get(LearningProject, project_id), plan, task), storage)
+    async def complete(messages):
+        return model_response()
+    monkeypatch.setattr(answer_grading_service, "chat_with_llm", complete)
+    assert client.post(task_path + "/start", headers=headers, json={}).status_code == 200
+    response = client.post(task_path + "/answers", headers=headers,
+        json={"content": "A variable holds a value.", "request_id": str(uuid4())})
+    assert response.status_code == 200 and response.json()["task"]["status"] == "PASSED"
+    evaluation_id = response.json()["latest_evaluation"]["id"]
     record, review, created = mastery_service.record_evaluation_mastery(db,
         evaluation_id=evaluation_id, knowledge_node_id=node_id, user_id=user.id)
     assert created
@@ -130,12 +138,13 @@ def test_deleted_project_blocks_http_and_retains_data(client, db_session, learni
     assert client.delete(binding, headers=headers).status_code == 404
     assert client.post(base + "/knowledge-nodes", headers=headers,
         json={"title": "Blocked", "description": "Blocked", "difficulty": 1}).status_code == 404
-    assert client.post(c["task_path"] + "/evidence", headers=headers,
-        json={"text_content": "Blocked"}).status_code == 404
-    assert client.post(c["task_path"] + "/evaluate", headers=headers).status_code == 404
+    assert client.post(c["task_path"] + "/answers", headers=headers,
+        json={"content": "Blocked", "request_id": str(uuid4())}).status_code == 404
+    assert client.post(c["task_path"] + "/start", headers=headers, json={}).status_code == 404
     assert before == [db_session.scalar(select(func.count()).select_from(model)) for model in models]
     assert c["file"].read_bytes() == b"# Notes\n\nKeep this file.\n"
-    bindings = db_session.scalars(select(ProjectMaterialBinding)).all()
+    bindings = db_session.scalars(select(ProjectMaterialBinding).where(
+        ProjectMaterialBinding.material_id == c["material_id"])).all()
     assert len(bindings) == 2 and all(item.unbound_at is None for item in bindings)
     kept = client.get(f"/projects/{c['other_id']}/materials", headers=headers)
     assert kept.status_code == 200 and [m["material_id"] for m in kept.json()] == [c["material_id"]]

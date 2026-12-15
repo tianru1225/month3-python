@@ -90,6 +90,8 @@ def record_evaluation_mastery(
     existing = _existing_result_or_raise(db, evaluation_id=evaluation.id, project_id=project.id, knowledge_node_id=node.id)
     if existing is not None:
         return existing
+    if not evaluation.model_result or evaluation.model_result.get("schema_version") != "task-grade-v1":
+        raise _error("MASTERY_REQUIRES_MODEL_GRADE", "历史格式验收不能生成新的知识表现记录")
     latest = repo.get_latest_record(db, project_id=project.id, knowledge_node_id=node.id)
     finalized_at = _as_utc(evaluation.finalized_at)
     if latest is not None and _as_utc(latest.recorded_at) > finalized_at:

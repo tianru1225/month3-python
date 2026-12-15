@@ -13,8 +13,10 @@ def _error(code: str, message: str, status_code: int) -> HTTPException:
     return HTTPException(status_code=status_code, detail={"code": code, "message": message})
 
 
-def evaluate_text_format(db: Session, *, evidence_id: int, user_id: int) -> Evaluation:
-    """Transitional non-empty-text check only. No model call or knowledge assessment."""
+def finalize_model_evaluation(
+    db: Session, *, evidence_id: int, user_id: int, model_result: dict[str, object],
+) -> Evaluation:
+    """Caller owns the plan lock and commits the grade, reply and task together."""
     context = repo.get_owned_evidence_context(db, evidence_id=evidence_id, user_id=user_id)
     if context is None:
         raise _error("EVIDENCE_NOT_FOUND", "evidence not found", 404)
@@ -32,19 +34,22 @@ def evaluate_text_format(db: Session, *, evidence_id: int, user_id: int) -> Eval
         raise _error("EVIDENCE_NOT_LATEST", "only the latest attempt can be evaluated", 409)
     if existing is not None:
         raise _error("EVALUATION_PENDING", "unfinished evaluation requires its own recovery process", 409)
-    if not evidence.text_content.strip():
-        raise _error("EVIDENCE_TEXT_EMPTY", "answer text must not be empty", 422)
+    from app.services.answer_grading_service import Grade
+
+    grade = Grade.model_validate(model_result.get("grade"))
+    grade.check_criteria(task.acceptance_criteria)
+    if model_result.get("schema_version") != "task-grade-v1" or not model_result.get("source"):
+        raise _error("MODEL_RESULT_INVALID", "缺少有效模型评价依据", 422)
+    decision = EvaluationDecision.PASSED if grade.passed else EvaluationDecision.REVISION_REQUIRED
     try:
         evaluation = repo.add_final_evaluation(
-            db, evidence_id=evidence.id, decision=EvaluationDecision.PASSED.value,
-            finalized_at=datetime.now(timezone.utc),
+            db, evidence_id=evidence.id, decision=decision.value,
+            finalized_at=datetime.now(timezone.utc), model_result=model_result,
         )
         transition_task_status(
             db, plan_id=task.plan_id, task_id=task.id, user_id=user_id,
-            target_status=TaskStatus.PASSED, commit=False,
+            target_status=TaskStatus(decision.value), commit=False,
         )
-        db.commit()
-        db.refresh(evaluation)
         return evaluation
     except Exception:
         db.rollback()

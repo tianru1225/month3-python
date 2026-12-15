@@ -20,7 +20,6 @@ import {
   ApiRequestError,
   clearStoredAccessToken,
   deleteResource,
-  EvidenceAcceptance,
   getJson,
   getStoredAccessToken,
   postJson,
@@ -236,7 +235,6 @@ function Console({ user, token, onLogout }: { user: User; token: string; onLogou
   const planId = !exampleMode && discovered?.plan.locked_at ? String(discovered.plan.id) : "";
   useEffect(() => setExampleScope(""), [projectId]);
   const [targetDate, setTargetDate] = useState(localDate);
-  const [selectedTask, setSelectedTask] = useState<Task | null>(null);
   const [notice, setNotice] = useState<Notice | null>(null);
   const [loading, setLoading] = useState(false);
   const [createProjectOpen, setCreateProjectOpen] = useState(false);
@@ -301,7 +299,6 @@ function Console({ user, token, onLogout }: { user: User; token: string; onLogou
   useEffect(() => {
     let active = true;
     setTasks([]);
-    setSelectedTask(null);
     setTaskError("");
     if (!projectId || !planId || deletingProjectId === projectId) { setTaskLoading(false); return; }
     const controller = new AbortController();
@@ -331,7 +328,6 @@ function Console({ user, token, onLogout }: { user: User; token: string; onLogou
 
   const navigate = (next: ViewKey, tab: ProgressTab = "tasks") => {
     setSidebarOpen(false);
-    setSelectedTask(null);
     if (next === "plan") void projectPlan.refresh();
     moveTo(`/app?view=${next}${next === "progress" ? `&tab=${tab}` : ""}`);
     window.scrollTo(0, 0);
@@ -355,7 +351,6 @@ function Console({ user, token, onLogout }: { user: User; token: string; onLogou
     setLoading(false);
     setDeletingProjectId(project.id);
     setMaterialProject(null);
-    setSelectedTask(null);
     const timeout = window.setTimeout(() => controller.abort(), 15_000);
     try {
       await deleteResource("/projects/" + project.id, token, controller.signal);
@@ -409,8 +404,8 @@ function Console({ user, token, onLogout }: { user: User; token: string; onLogou
               : selectedProject
                 ? (exampleMode || (planId && !projectPlan.error)
                   ? (exampleMode
-                    ? <LearningWorkspace key={`${user.id}:${projectId}:example`} view={view} progressTab={progressTab} onNavigate={navigate} token={token} scope={`${user.id}.${projectId}`} projectId={projectId} today={targetDate} planId={planId} onPlanChange={setPlanId} tasks={tasks} loading={loading || taskLoading} error={taskError} onEvidence={setSelectedTask} />
-                    : <RealLearningWorkspace key={`${user.id}:${projectId}:${planId}`} token={token} scope={`${user.id}.${projectId}`} projectId={selectedProject.id} planId={Number(planId)} view={view} today={targetDate} tasks={tasks} loading={taskLoading} error={taskError} onNavigate={navigate} onExample={() => setPlanId("")} onEvidence={setSelectedTask} onRefresh={loadTasks} />)
+                    ? <LearningWorkspace key={`${user.id}:${projectId}:example`} view={view} progressTab={progressTab} onNavigate={navigate} token={token} scope={`${user.id}.${projectId}`} projectId={projectId} today={targetDate} planId={planId} onPlanChange={setPlanId} tasks={tasks} loading={loading || taskLoading} error={taskError} />
+                    : <RealLearningWorkspace key={`${user.id}:${projectId}:${planId}`} token={token} scope={`${user.id}.${projectId}`} projectId={selectedProject.id} planId={Number(planId)} view={view} today={targetDate} tasks={tasks} loading={taskLoading} error={taskError} onNavigate={navigate} onExample={() => setPlanId("")} onRefresh={loadTasks} />)
                   : <section className="surface-card plan-preview-summary">
                       <h2>{projectPlan.loading ? "正在查询学习计划…" : projectPlan.error ? "计划查询暂未成功" : discovered ? "先看看你的学习计划" : "准备好资料，开始这段学习"}</h2>
                       <p>{projectPlan.error || projectPlan.data?.generation.message || (discovered ? "浏览完整安排，满意后点击开始学习。" : "添加资料后可在计划预览中查看生成状态。")}</p>
@@ -433,7 +428,6 @@ function Console({ user, token, onLogout }: { user: User; token: string; onLogou
       {createProjectOpen && <ProjectNameModal token={token} onClose={() => setCreateProjectOpen(false)} onCreated={async (project) => { setCreateProjectOpen(false); await loadProjects(); setProjectId(project.id); setMaterialProject(project); setNotice({ tone: "success", text: "项目已创建，请添加第一份资料" }); }} />}
       {materialProject && <ProjectMaterialModal key={`${user.id}:${materialProject.id}`} token={token} userId={user.id} project={materialProject} onManage={() => { setMaterialProject(null); setMaterialManagerOpen(true); }} onClose={() => { setMaterialProject(null); void projectPlan.refresh(); }} />}
       {materialManagerOpen && <MaterialManagementModal token={token} userId={user.id} onClose={() => setMaterialManagerOpen(false)} />}
-      {selectedTask && <EvidenceModal task={selectedTask} token={token} onClose={() => setSelectedTask(null)} onResult={(status) => { setTasks((items) => items.map((item) => item.id === selectedTask.id ? { ...item, status } : item)); }} />}
     </div>
   );
 }
@@ -507,10 +501,10 @@ function SimpleModal({ title, description, onClose, children }: { title: string;
   }}><button className="simple-modal-close" type="button" aria-label="关闭" onClick={onClose}><X size={18} /></button><p className="kicker">学习工作台</p><h2>{title}</h2>{description && <p className="simple-modal-description">{description}</p>}{children}</section></div>;
 }
 
-function LearningWorkspace({ token, view, progressTab, onNavigate, scope, projectId, today, planId, onPlanChange, tasks, loading, error, onEvidence }: {
+function LearningWorkspace({ token, view, progressTab, onNavigate, scope, projectId, today, planId, onPlanChange, tasks, loading, error }: {
   token: string; view: ViewKey; progressTab: ProgressTab; onNavigate: (view: ViewKey, tab?: ProgressTab) => void; scope: string; projectId: number | null;
   today: string; planId: string; onPlanChange: (value: string) => void;
-  tasks: Task[]; loading: boolean; error: string; onEvidence: (task: Task) => void;
+  tasks: Task[]; loading: boolean; error: string;
 }) {
   const storageKey = `learning.python-examples.${scope}`;
   const archiveKey = `learning.task-conversations.v1.${scope}`;
@@ -633,7 +627,7 @@ function LearningWorkspace({ token, view, progressTab, onNavigate, scope, projec
         onLeave={() => setArchive((current) => ({ ...current, selectedId: null }))}
         onOriginal={selected?.activity ? () => openOriginal(selected.task.id) : undefined}
         onReviewPage={() => onNavigate("progress", "review")}
-        onSubmit={canSubmit && selected && currentTask ? () => selected.source === "example" ? setExampleTask(currentTask) : onEvidence(currentTask) : undefined}
+        onSubmit={canSubmit && selected?.source === "example" && currentTask ? () => setExampleTask(currentTask) : undefined}
         onNextTask={nextTask ? () => openTask(nextTask, source) : undefined}
         onStartTask={pending[0] && !loading && !error ? () => adjustmentActive && !reinforcementPassed ? openActivity(3, "reinforcement") : openTask(recommended[0], source) : undefined}
         storageWarning={Boolean(archiveError)} layoutPane={mobilePane} />
@@ -689,7 +683,7 @@ function LearningWorkspace({ token, view, progressTab, onNavigate, scope, projec
       </div>
     </div>}
     {proposalOpen && <AdjustmentModal accepted={archive.adjustment?.status === "accepted"} realMode={realMode} onClose={() => setProposalOpen(false)} onDecide={(status) => { setArchive((current) => ({ ...current, adjustment: { status, decidedAt: new Date().toISOString() } })); setProposalOpen(false); if (status === "accepted" && !realMode) { setMobilePane("tasks"); onNavigate("overview"); } }} />}
-    {exampleTask && <EvidenceModal key={exampleTask.id} task={exampleTask} savedEvidence={progress.results[exampleTask.id]?.evidence} onClose={() => setExampleTask(null)} onExampleSubmit={(evidence) => saveExample(exampleTask, evidence)} />}
+    {exampleTask && <ExampleEvidenceModal key={exampleTask.id} task={exampleTask} savedEvidence={progress.results[exampleTask.id]?.evidence} onClose={() => setExampleTask(null)} onExampleSubmit={(evidence) => saveExample(exampleTask, evidence)} />}
     </>
   );
 }
@@ -728,7 +722,7 @@ function ProjectsPage({ projects, deletingProjectId, onDelete, onCreateRequest, 
   </>;
 }
 
-function EvidenceModal({ task, token, savedEvidence, onClose, onExampleSubmit, onResult }: { task: Task; token?: string; savedEvidence?: EvidenceSubmission; onClose: () => void; onExampleSubmit?: (evidence: EvidenceSubmission) => Promise<string>; onResult?: (status: string) => void }) {
+function ExampleEvidenceModal({ task, savedEvidence, onClose, onExampleSubmit }: { task: Task; savedEvidence?: EvidenceSubmission; onClose: () => void; onExampleSubmit: (evidence: EvidenceSubmission) => Promise<string> }) {
   const [mode, setMode] = useState<"TEXT_ANSWER" | "TEST_REPORT">(savedEvidence?.evidence_type || "TEXT_ANSWER");
   const [text, setText] = useState(savedEvidence?.evidence_type === "TEXT_ANSWER" ? savedEvidence.text_content : "");
   const report = savedEvidence?.evidence_type === "TEST_REPORT" ? savedEvidence.test_report : null;
@@ -738,54 +732,36 @@ function EvidenceModal({ task, token, savedEvidence, onClose, onExampleSubmit, o
   const [busy, setBusy] = useState(false);
   const [message, setMessage] = useState("");
   const [status, setStatus] = useState(task.status);
-  const [submitted, setSubmitted] = useState(task.status === "SUBMITTED");
   const close = () => { if (!busy) onClose(); };
   useEscapeToClose(close);
-  const canSubmit = status === "IN_PROGRESS" || (Boolean(onExampleSubmit) && status === "REVISION_REQUIRED") || submitted;
+  const canSubmit = status === "IN_PROGRESS" || status === "REVISION_REQUIRED";
   const submit = async (event: FormEvent) => {
     event.preventDefault();
     if (busy || !canSubmit) return;
-    const payload: EvidenceSubmission = !onExampleSubmit || mode === "TEXT_ANSWER"
+    const payload: EvidenceSubmission = mode === "TEXT_ANSWER"
       ? { evidence_type: "TEXT_ANSWER", text_content: text.trim() }
       : { evidence_type: "TEST_REPORT", test_report: { command: command.trim(), exit_code: Number(exitCode), summary: summary.trim(), checks: [{ name: "用户提交的检查", status: Number(exitCode) === 0 ? "PASSED" : "FAILED", details: summary.trim() }] } };
-    if (!submitted && (!onExampleSubmit || mode === "TEXT_ANSWER" ? !text.trim() : !command.trim() || !summary.trim())) { setMessage("请填写完整的证据内容。"); return; }
-    if (!onExampleSubmit && text.trim().length > 20000) { setMessage("答案不能超过 20000 个字符。"); return; }
+    if (mode === "TEXT_ANSWER" ? !text.trim() : !command.trim() || !summary.trim()) { setMessage("请填写完整的示例内容。"); return; }
     setBusy(true);
     setMessage("");
     try {
-      let nextStatus: string;
-      if (onExampleSubmit) nextStatus = await onExampleSubmit(payload);
-      else {
-        const path = `/plans/${task.plan_id}/tasks/${task.id}`;
-        if (!submitted) {
-          await postJson(`${path}/evidence`, { text_content: text.trim() }, token);
-          setSubmitted(true);
-          setStatus("SUBMITTED");
-          onResult?.("SUBMITTED");
-        }
-        const result = await postJson<EvidenceAcceptance>(`${path}/evaluate`, {}, token);
-        nextStatus = result.task_status;
-      }
+      const nextStatus = await onExampleSubmit(payload);
       setStatus(nextStatus);
-      setSubmitted(false);
-      onResult?.(nextStatus);
     } catch (error) { setMessage(errorText(error)); }
     finally { setBusy(false); }
   };
   return <SimpleModal title={task.title} description={task.objective} onClose={close}>
     <div className="evidence-task-summary"><span className={`status-pill status-${status.toLowerCase()}`} role="status">{statusLabel(status)}</span><p>交付内容：{task.deliverable}</p><ul>{task.acceptance_criteria.map((item, index) => <li key={index}>{item}</li>)}</ul></div>
-    {onExampleSubmit && <p className="example-note">示例规则：非空文本通过；测试报告须退出码为 0。此处不执行命令，也不评判答案内容的正确性。</p>}
-    {!onExampleSubmit && <p className="example-note">当前仍是过渡格式验收：只检查答案非空，不判断知识正确性。模型批改尚未接入；请把代码、解释及运行输出一起填写，不会执行其中的命令。</p>}
+    <p className="example-note">本机示例：非空文本通过；测试报告须退出码为 0。不调用模型、不执行命令、不评判知识正确性，与真实项目隔离。</p>
     {status === "PASSED" ? <p className="evidence-success" role="status"><CheckCircle2 size={18} />任务已通过，继续下一步吧。</p> : <form className="evidence-form" onSubmit={submit}>
-      {!submitted && canSubmit && <>
-        {onExampleSubmit && <div className="segmented evidence-switch"><button className={mode === "TEXT_ANSWER" ? "active" : ""} type="button" disabled={busy} onClick={() => setMode("TEXT_ANSWER")}>文本答案</button><button className={mode === "TEST_REPORT" ? "active" : ""} type="button" disabled={busy} onClick={() => setMode("TEST_REPORT")}>测试报告</button></div>}
-        <fieldset className="evidence-fields" disabled={busy}>{!onExampleSubmit || mode === "TEXT_ANSWER" ? <label>答案内容<textarea autoFocus rows={7} maxLength={20000} value={text} onChange={(event) => setText(event.target.value)} placeholder="写出你的理解、代码和运行结果…" required /></label> : <div className="form-grid"><label>执行命令<input value={command} onChange={(event) => setCommand(event.target.value)} required /></label><label>退出码<input type="number" min="0" max="255" step="1" value={exitCode} onChange={(event) => setExitCode(event.target.value)} required /></label><label className="span-2">测试摘要<textarea rows={5} value={summary} onChange={(event) => setSummary(event.target.value)} required /></label></div>}</fieldset>
+      {canSubmit && <>
+        <div className="segmented evidence-switch"><button className={mode === "TEXT_ANSWER" ? "active" : ""} type="button" disabled={busy} onClick={() => setMode("TEXT_ANSWER")}>文本答案</button><button className={mode === "TEST_REPORT" ? "active" : ""} type="button" disabled={busy} onClick={() => setMode("TEST_REPORT")}>测试报告</button></div>
+        <fieldset className="evidence-fields" disabled={busy}>{mode === "TEXT_ANSWER" ? <label>答案内容<textarea autoFocus rows={7} maxLength={20000} value={text} onChange={(event) => setText(event.target.value)} placeholder="写出你的理解、代码和运行结果…" required /></label> : <div className="form-grid"><label>执行命令<input value={command} onChange={(event) => setCommand(event.target.value)} required /></label><label>退出码<input type="number" min="0" max="255" step="1" value={exitCode} onChange={(event) => setExitCode(event.target.value)} required /></label><label className="span-2">测试摘要<textarea rows={5} value={summary} onChange={(event) => setSummary(event.target.value)} required /></label></div>}</fieldset>
       </>}
-      {submitted && <p role="status">证据已保存，继续评价即可，无需重复提交。</p>}
-      {status === "REVISION_REQUIRED" && <p className="form-error" role="status">{onExampleSubmit ? "需要修订，请检查答案或测试结果后重新提交。" : "需要修订。真实任务须先通过后端重新进入进行中状态；浏览器状态迁移入口尚待接入。"}</p>}
+      {status === "REVISION_REQUIRED" && <p className="form-error" role="status">需要修订，请检查示例答案或测试结果后重新提交。</p>}
       {!canSubmit && <p>当前状态暂不能提交证据，请先满足前置条件并开始任务。</p>}
       {message && <p className="form-error" role="alert"><CircleAlert size={16} />{message}</p>}
-      {canSubmit && <button className="primary-button wide rounded-action" type="submit" disabled={busy}>{busy ? "提交并评价中…" : submitted ? "继续评价" : "提交证据并评价"}</button>}
+      {canSubmit && <button className="primary-button wide rounded-action" type="submit" disabled={busy}>{busy ? "检查中…" : "提交示例"}</button>}
     </form>}
   </SimpleModal>;
 }

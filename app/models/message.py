@@ -39,6 +39,11 @@ class Message(Base):
             "reply_to_id",
             name="uq_messages_reply",
         ),
+        UniqueConstraint("evidence_id", name="uq_messages_evidence"),
+        CheckConstraint(
+            "evidence_id IS NULL OR (role = 'user' AND status = 'COMPLETE')",
+            name="ck_messages_evidence_role",
+        ),
 
         UniqueConstraint(
             "id",
@@ -110,6 +115,10 @@ class Message(Base):
 
     reply_to_id: Mapped[int | None] = mapped_column(
         nullable=True,
+    )
+
+    evidence_id: Mapped[int | None] = mapped_column(
+        ForeignKey("evidence.id", name="fk_messages_evidence"), nullable=True,
     )
 
     status: Mapped[str] = mapped_column(

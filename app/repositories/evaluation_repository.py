@@ -40,9 +40,10 @@ def get_latest_evidence_for_task(db: Session, *, task_id: int) -> Evidence | Non
 
 def add_final_evaluation(
     db: Session, *, evidence_id: int, decision: str, finalized_at: datetime,
+    model_result: dict[str, object],
 ) -> Evaluation:
     evaluation = Evaluation(
-        evidence_id=evidence_id, model_result=None,
+        evidence_id=evidence_id, model_result=model_result,
         final_decision=decision, finalized_at=finalized_at,
     )
     db.add(evaluation)

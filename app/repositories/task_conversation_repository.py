@@ -38,12 +38,15 @@ def get_request(db: Session, *, conversation_id: int, request_id: str) -> Messag
     return db.scalar(select(Message).where(Message.conversation_id == conversation_id, Message.request_id == request_id))
 
 
-def get_reply(db: Session, *, conversation_id: int, user_message_id: int) -> Message | None:
-    return db.scalar(select(Message).where(Message.conversation_id == conversation_id, Message.reply_to_id == user_message_id))
+def get_question(db: Session, *, reply_id: int) -> Message | None:
+    reply = db.get(Message, reply_id)
+    return db.get(Message, reply.reply_to_id) if reply and reply.reply_to_id else None
 
 
-def add_exchange(db: Session, *, conversation_id: int, request_id: str, content: str, now: datetime) -> Message:
-    question = Message(conversation_id=conversation_id, role="user", content=content, request_id=request_id)
+def add_exchange(db: Session, *, conversation_id: int, request_id: str, content: str,
+                 now: datetime, evidence_id: int | None = None) -> Message:
+    question = Message(conversation_id=conversation_id, role="user", content=content,
+                       request_id=request_id, evidence_id=evidence_id)
     db.add(question)
     db.flush()
     reply = Message(conversation_id=conversation_id, role="assistant", content="", reply_to_id=question.id,
