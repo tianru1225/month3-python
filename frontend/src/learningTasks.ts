@@ -9,6 +9,16 @@ export type ExampleProgress = {
   results: Record<string, { status: string; evidence: EvidenceSubmission; completedAt: string | null }>;
 };
 
+// Real plans use the same fixed UTC+08:00 day as the plan generator.
+export function learningDate(now = new Date()): string {
+  return new Date(now.getTime() + 8 * 60 * 60 * 1000).toISOString().slice(0, 10);
+}
+
+export function carryoverLabel(task: Pick<Task, "status" | "scheduled_date">, today: string): string {
+  if (task.status === "PASSED" || !task.scheduled_date || task.scheduled_date >= today) return "";
+  return `原定 ${task.scheduled_date}，未通过，顺延至今天`;
+}
+
 export function localDate(date = new Date()): string {
   return `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, "0")}-${String(date.getDate()).padStart(2, "0")}`;
 }

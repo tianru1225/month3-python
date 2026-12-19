@@ -3,6 +3,7 @@ import { ArrowRight, ArrowUp, RefreshCw, Sparkles, Sprout } from "lucide-react";
 import { getJson, postJson } from "./api/client";
 import type { Task } from "./api/client";
 import { ChatContent } from "./LearningChat";
+import { carryoverLabel } from "./learningTasks";
 import "./answerChat.css";
 
 type Message = { id: number; role: string; content: string; request_id: string | null; reply_to_id: number | null; evidence_id: number | null; status: "PENDING" | "COMPLETE" | "FAILED"; error_message: string | null; can_retry: boolean };
@@ -165,7 +166,18 @@ export default function RealLearningWorkspace({ token, scope, projectId, planId,
   const pendingGrade = last?.reply_to_id && data?.messages.some((item) => item.id === last.reply_to_id && item.evidence_id != null);
   const changeMode = (next: Mode) => { setMode(next); input.current?.focus(); };
   const pending = tasks.filter((task) => task.status !== "PASSED");
-  const rows = (items: Task[]) => items.map((item) => <button className={`task-row${item.id === taskId ? " is-selected" : ""}`} key={item.id} type="button" disabled={busy} onClick={() => select(item.id)}><span className="task-row-number">{item.position}</span><span><strong>{item.title}</strong><small>#{item.id} · {statusName(item.status)}{!item.prerequisites_complete ? " · 前置任务未完成" : ""}</small></span><ArrowRight size={16} /></button>);
+  const rows = (items: Task[]) => items.map((item) => {
+    const reason = carryoverLabel(item, today);
+    return <button className={`task-row${item.id === taskId ? " is-selected" : ""}`} key={item.id} type="button" disabled={busy} onClick={() => select(item.id)}>
+      <span className="task-row-number">{item.position}</span>
+      <span>
+        <strong>{item.title}</strong>
+        <small>#{item.id} · {statusName(item.status)}{!item.prerequisites_complete ? " · 前置任务未完成" : ""}</small>
+        {reason && <small>{reason}</small>}
+      </span>
+      <ArrowRight size={16} />
+    </button>;
+  });
 
   return <>
     <div hidden={view !== "overview"}>
@@ -201,7 +213,7 @@ export default function RealLearningWorkspace({ token, scope, projectId, planId,
           </form>
           <p className="chat-footnote">提问用于学习，正式答案按任务标准批改。未执行代码，知识掌握度尚未验证。</p>
         </section>
-        <aside className="surface-card today-workbench"><div className="card-heading"><div><p className="kicker">今日工作台</p><h3>选择任务，逐步学习</h3></div></div><p className="workbench-caption">{today} · {pending.length} 项待完成</p><p className="workbench-caption">点击卡片查看对话，首次点击“开始这个任务”后正式开始；切回已有任务继续原对话。历史未完成任务尚未自动顺延。</p>
+        <aside className="surface-card today-workbench"><div className="card-heading"><div><p className="kicker">今日工作台</p><h3>选择任务，逐步学习</h3></div></div><p className="workbench-caption">{today}（北京时间） · {pending.length} 项待完成</p><p className="workbench-caption">点击卡片查看对话。未通过的往期任务会自动顺延，原排期保留。</p>
           {loading ? <p role="status">正在加载任务…</p> : error ? <p className="form-error">{error}</p> : <><div className="task-preview-list">{rows(pending)}</div>{!pending.length && <p>今天暂无待办，可到学习进度查看记录。</p>}<details className="completed-tasks"><summary>今日已完成</summary>{rows(tasks.filter((item) => item.status === "PASSED"))}</details></>}
           <button className="workbench-history-link" type="button" disabled={busy} onClick={() => onNavigate("progress")}>任务与对话记录<ArrowRight size={15} /></button>
         </aside>

@@ -30,7 +30,7 @@ import {
   TodayTasks,
   User,
 } from "./api/client";
-import { exampleDecision, exampleTaskCatalog, exampleTasks, localDate, readExampleProgress } from "./learningTasks";
+import { exampleDecision, exampleTaskCatalog, exampleTasks, learningDate, localDate, readExampleProgress } from "./learningTasks";
 import type { EvidenceSubmission } from "./learningTasks";
 import LearningChat from "./LearningChat";
 import RealLearningWorkspace from "./RealLearningWorkspace";
@@ -234,7 +234,8 @@ function Console({ user, token, onLogout }: { user: User; token: string; onLogou
   const discovered = projectPlan.data?.preview;
   const planId = !exampleMode && discovered?.plan.locked_at ? String(discovered.plan.id) : "";
   useEffect(() => setExampleScope(""), [projectId]);
-  const [targetDate, setTargetDate] = useState(localDate);
+  const [targetDate, setTargetDate] = useState(learningDate);
+  const [exampleDate, setExampleDate] = useState(localDate);
   const [notice, setNotice] = useState<Notice | null>(null);
   const [loading, setLoading] = useState(false);
   const [createProjectOpen, setCreateProjectOpen] = useState(false);
@@ -289,7 +290,11 @@ function Console({ user, token, onLogout }: { user: User; token: string; onLogou
   const loadTasks = () => setTaskRefresh((value) => value + 1);
 
   useEffect(() => {
-    const updateDate = () => setTargetDate(localDate());
+    const updateDate = () => {
+      const now = new Date();
+      setTargetDate(learningDate(now));
+      setExampleDate(localDate(now));
+    };
     const timer = window.setInterval(updateDate, 30_000);
     window.addEventListener("focus", updateDate);
     document.addEventListener("visibilitychange", updateDate);
@@ -404,7 +409,7 @@ function Console({ user, token, onLogout }: { user: User; token: string; onLogou
               : selectedProject
                 ? (exampleMode || (planId && !projectPlan.error)
                   ? (exampleMode
-                    ? <LearningWorkspace key={`${user.id}:${projectId}:example`} view={view} progressTab={progressTab} onNavigate={navigate} token={token} scope={`${user.id}.${projectId}`} projectId={projectId} today={targetDate} planId={planId} onPlanChange={setPlanId} tasks={tasks} loading={loading || taskLoading} error={taskError} />
+                    ? <LearningWorkspace key={`${user.id}:${projectId}:example`} view={view} progressTab={progressTab} onNavigate={navigate} token={token} scope={`${user.id}.${projectId}`} projectId={projectId} today={exampleDate} planId={planId} onPlanChange={setPlanId} tasks={tasks} loading={loading || taskLoading} error={taskError} />
                     : <RealLearningWorkspace key={`${user.id}:${projectId}:${planId}`} token={token} scope={`${user.id}.${projectId}`} projectId={selectedProject.id} planId={Number(planId)} view={view} today={targetDate} tasks={tasks} loading={taskLoading} error={taskError} onNavigate={navigate} onExample={() => setPlanId("")} onRefresh={loadTasks} />)
                   : <section className="surface-card plan-preview-summary">
                       <h2>{projectPlan.loading ? "正在查询学习计划…" : projectPlan.error ? "计划查询暂未成功" : discovered ? "先看看你的学习计划" : "准备好资料，开始这段学习"}</h2>

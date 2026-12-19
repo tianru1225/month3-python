@@ -1,4 +1,4 @@
-from datetime import date
+from datetime import date, datetime, time, timedelta, timezone
 
 from fastapi import HTTPException, status
 from sqlalchemy.orm import Session
@@ -6,14 +6,18 @@ from sqlalchemy.orm import Session
 from app.models.learning_task import LearningTask, TaskStatus
 from app.repositories.today_task_repository import (
     get_plan_for_project,
-    list_prerequisite_states,
     list_tasks_for_date,
+    prerequisite_states_by_task,
 )
 from app.schemas.today_task import (
     PrerequisiteTaskStatus,
     TodayTaskResponse,
     TodayTasksResponse,
 )
+
+
+# The plan generator also schedules by UTC+08:00.
+LEARNING_TZ = timezone(timedelta(hours=8))
 
 
 def _not_found() -> HTTPException:
@@ -68,19 +72,24 @@ def list_today_tasks_or_raise(
     if plan is None:
         raise _not_found()
 
+    if target_date in (date.min, date.max):
+        raise HTTPException(status_code=422, detail="学习日期超出可查询范围")
+    start_utc = datetime.combine(target_date, time.min, LEARNING_TZ).astimezone(timezone.utc)
+    rows = list_tasks_for_date(
+        db, plan_id=plan.id, target_date=target_date,
+        start_utc=start_utc, end_utc=start_utc + timedelta(days=1),
+    )
+    prerequisites = prerequisite_states_by_task(
+        db, plan_id=plan.id, task_ids=[task.id for task in rows]
+    )
     tasks: list[TodayTaskResponse] = []
-    for task in list_tasks_for_date(
-        db, plan_id=plan.id, target_date=target_date
-    ):
-        raw_states = list_prerequisite_states(
-            db, plan_id=plan.id, task_id=task.id
-        )
+    for task in rows:
         states = [
             PrerequisiteTaskStatus(
                 task_id=task_id,
                 status=TaskStatus(raw_status),
             )
-            for task_id, raw_status in raw_states
+            for task_id, raw_status in prerequisites.get(task.id, [])
         ]
         tasks.append(_to_response(task, states))
 
