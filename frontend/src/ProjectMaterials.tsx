@@ -253,7 +253,9 @@ export default function ProjectMaterials({ token, userId, projectId, onBusyChang
   };
 
   return <>
-    <p className="material-count">项目仅绑定一份短资料且尚无计划时，解析完成会自动将该资料发送给已配置模型生成计划。已有计划不自动覆盖；多份资料需到“计划预览”选择本次使用的一份。</p>
+    <details className="project-upload" hidden={Boolean(pending)} open={Boolean(file) || (!loading && !items.length)}>
+      <summary>添加 Markdown 资料</summary>
+      <p className="material-count">仅绑定一份短资料且没有计划时，解析后将自动发送给已配置模型生成计划。多份资料请到“计划预览”选择，已有计划不自动覆盖。</p>
     <div className={"material-drop-zone" + (dragging ? " is-dragging" : "")}
       onDragOver={(event) => { event.preventDefault(); if (!busy && !pending) setDragging(true); }}
       onDragLeave={() => setDragging(false)}
@@ -273,6 +275,7 @@ export default function ProjectMaterials({ token, userId, projectId, onBusyChang
       disabled={!file || busy || Boolean(pending)} onClick={() => { if (file) void processMaterial(file); }}>
       {busy ? "处理中…" : "添加资料"}<Plus size={16} />
     </button>
+    </details>
     {message.text && <p className={message.error ? "form-error" : "upload-message"}
       role={message.error ? "alert" : "status"}>{message.text}</p>}
     {storageWarning && <p className="form-error" role="alert">{storageWarning}</p>}
@@ -299,8 +302,8 @@ export default function ProjectMaterials({ token, userId, projectId, onBusyChang
           <FileText className="file-icon" size={20} />
           <div style={{ minWidth: 0, overflowWrap: "anywhere" }}>
             <strong>{item.name}</strong>
-            <span>资料 #{item.material_id}</span>
-            <span>{item.original_filename}</span>
+            {item.original_filename !== item.name && <span>{item.original_filename}</span>}
+            {items.some(other => other.id !== item.id && other.name === item.name) && <span>资料 #{item.material_id}</span>}
             <span className={"status-pill status-" + (state === "READY" ? "ready" : state === "FAILED" ? "failed" : "info")}>
               {labels[state]}
             </span>
@@ -308,7 +311,6 @@ export default function ProjectMaterials({ token, userId, projectId, onBusyChang
               {item.parse_error_message || "解析失败，请检查文件内容后处理。"}
               {item.parse_error_code ? "（" + item.parse_error_code + "）" : ""}
             </p>}
-            {state === "READY" && <span>解析已完成。请到侧栏“计划预览”查看首份计划或生成状态。</span>}
           </div>
           {canParse && <button className="secondary-button" type="button" disabled={busy}
             onClick={() => void processMaterial({
@@ -322,6 +324,7 @@ export default function ProjectMaterials({ token, userId, projectId, onBusyChang
         </article>;
       })}
     </div>
-    <p className="material-count">排队或解析时自动查询；关闭弹窗即停止查询，后台解析继续。重新打开会读取服务器最新状态。</p>
+    {items.some(item => ["QUEUED", "PARSING"].includes(item.parse_status)) &&
+      <p className="material-count">后台正在解析，关闭窗口后仍会继续。</p>}
   </>;
 }

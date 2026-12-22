@@ -30,3 +30,34 @@
 @keyframes learning-dot { 0%, 80%, 100% { opacity: .3; transform: translateY(0); } 40% { opacity: 1; transform: translateY(-3px); } }
 @media (prefers-reduced-motion: reduce) { .answer-sprout, .answer-dots i { animation: none; } }
 @media (max-width: 700px) { .answer-chat { min-height: 520px; } .answer-chat .answer-thread { max-height: 48vh; } .answer-mode span { width: 100%; margin: 2px 0 0 10px; } .answer-chat .learning-message.user { max-width: 96%; } .answer-composer { padding: 10px 12px; } }
+
+.real-today .answer-chat .answer-thread { display: flex; flex-direction: column; gap: 20px; }
+.real-today .answer-thread .learning-message { margin: 0; flex: none; }
+.real-today .answer-chat .user-message-text { padding: 0; border: 0; background: none; }
+.real-today .card-heading { flex-wrap: wrap; gap: 6px; margin-bottom: 0; }
+.real-today .card-heading h3 { flex: 1; min-width: 125px; margin: 0; font-size: 18px; overflow-wrap: anywhere; }
+.real-today .card-heading small { color: #5c7167; font-size: 12px; }
+.real-today .status-pill { font-size: 12px; vertical-align: middle; background: #edf3ef; }
+.real-today [data-state="IN_PROGRESS"] { color: #245e85; }
+.real-today [data-state="REVISION_REQUIRED"] { color: #995207; }
+.real-today [data-state="PASSED"] { color: var(--green); }
+.real-today .evidence-task-summary { padding: 0 0 10px; margin: 0; border-bottom: 1px solid var(--line); border-radius: 0; background: none; overflow-wrap: anywhere; }
+.real-today .task-requirements summary { cursor: pointer; color: var(--green); }
+.real-today .task-requirements[open] { max-height: 36dvh; overflow-y: auto; }
+.real-today .today-workbench .task-row { padding: 12px 9px; gap: 6px; }
+.real-today .task-row > span { flex: 1; min-width: 0; overflow-wrap: anywhere; }
+.real-today .task-row small { display: block; }
+.real-today .answer-composer-bottom small { color: #5c7065; }
+.real-today .answer-send { flex-shrink: 0; }
+@media (min-width: 901px) {
+  .real-today .today-learning-layout { grid-template-columns: minmax(0, 1fr) minmax(265px, 30%); gap: 18px; }
+  .real-today .answer-chat { min-height: max(530px, calc(100dvh - 156px)); }
+  .real-today .answer-chat .answer-thread { min-height: 180px; max-height: max(230px, calc(100dvh - 450px)); }
+}
+@media (max-width: 900px) {
+  .real-today .answer-chat { min-height: 0; gap: 8px; }
+  .real-today .answer-chat .answer-thread { min-height: 130px; max-height: max(160px, calc(100dvh - 515px)); }
+  .real-today .card-heading h3 { font-size: 16px; }
+  .real-today .answer-chat .text-button { padding-inline: 3px; font-size: 13px; }
+  .real-today .learning-mobile-tabs { margin-bottom: 9px; }
+}

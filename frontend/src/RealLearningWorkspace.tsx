@@ -179,26 +179,29 @@ export default function RealLearningWorkspace({ token, scope, projectId, planId,
   const rows = (items: Task[]) => items.map((item) => {
     const reason = carryoverLabel(item, today);
     return <button className={`task-row${item.id === taskId ? " is-selected" : ""}`} key={item.id} type="button" disabled={busy} onClick={() => select(item.id)}>
-      <span className="task-row-number">{item.position}</span>
       <span>
         <strong>{item.title}</strong>
-        <small>#{item.id} · {statusName(item.status)}{!item.prerequisites_complete ? " · 前置任务未完成" : ""}</small>
-        {reason && <small>{reason}</small>}
+        <small data-state={item.status}>{!item.prerequisites_complete && item.status !== "PASSED" ? "前置未完成" : statusName(item.status)}
+          {reason && item.scheduled_date && <span title={reason}> · 顺延自 {item.scheduled_date.slice(0, 4) === today.slice(0, 4) ? item.scheduled_date.slice(5).replace("-", "/") : item.scheduled_date}</span>}
+        </small>
       </span>
       <ArrowRight size={16} />
     </button>;
   });
 
   return <>
-    <div hidden={view !== "overview"}>
-      <div className="learning-mobile-tabs"><button type="button" onClick={() => setPane("tasks")}>今日任务</button><button type="button" onClick={() => setPane("chat")}>学习对话</button></div>
+    <div className="real-today" hidden={view !== "overview"}>
+      <div className="learning-mobile-tabs">{(["tasks", "chat"] as const).map(key =>
+        <button key={key} type="button" aria-pressed={pane === key} className={pane === key ? "active" : ""} onClick={() => setPane(key)}>{key === "tasks" ? "今日任务" : "学习对话"}</button>
+      )}</div>
       <div className={`today-learning-layout mobile-${pane}`}>
         <section className="surface-card learning-chat answer-chat">
-          <div className="card-heading"><div><p className="kicker">任务学习</p><h3>{task ? `#${task.id} ${task.title}` : "选择右侧任务"}</h3></div><button className="text-button" type="button" disabled={!taskId || busy || reading} onClick={() => void refreshConversation(true)}><RefreshCw size={15} />刷新对话</button></div>
+          <div className="card-heading"><h3>{task ? task.title : "请选择学习任务"} {task && <span className="status-pill" data-state={task.status}>{needsStart && !task.prerequisites_complete ? "前置未完成" : statusName(task.status)}</span>}</h3><button className="text-button" type="button" disabled={!taskId || busy || reading} onClick={() => void refreshConversation(true)}><RefreshCw size={15} />刷新对话</button></div>
           {task && <div className="evidence-task-summary">
-            <span className="status-pill">{statusName(task.status)}</span><p>{task.objective}</p><small>交付内容：{task.deliverable}</small>
+            <div>交付内容：{task.deliverable}</div>
             <details key={task.id} className="task-requirements">
-              <summary>步骤与验收标准</summary>
+              <summary>任务详情与验收标准</summary>
+              <p>任务 #{task.id} · {task.objective}</p>
               <p>原排期：{task.scheduled_date || "未排期"} · 预计 {task.estimated_minutes} 分钟</p>
               <p>{task.instructions}</p>
               <ol>{task.steps.map((step, i) => <li key={i}>{step}</li>)}</ol>
@@ -227,16 +230,18 @@ export default function RealLearningWorkspace({ token, scope, projectId, planId,
           {outbox && !busy && <div className="answer-recovery" role="status"><span>上次发送结果尚未确认，请先刷新；继续确认不会重复提交。</span><button type="button" className="text-button" disabled={reading} onClick={() => void mutate(outbox.mode === "answer" ? "answers" : "messages", { request_id: outbox.request_id, content: outbox.content }, outbox.mode)}>继续确认</button></div>}
           {data?.latest_evaluation?.final_decision && !data.latest_evaluation.model_result && <p className="workbench-caption">此任务含历史格式验收结果，未经过知识批改，不计作已掌握。请用新任务体验模型批改。</p>}
           {!data?.messages.length && canTalk && !outbox && mode === "question" && <button className="text-button" type="button" disabled={busy} onClick={() => send("请从这个任务的第一步开始讲解，给出例子和一个小练习。") }><Sparkles size={16} />从第一步引导我</button>}
-          <form className={`answer-composer ${mode === "answer" ? "is-answer" : ""}`} onSubmit={(event) => { event.preventDefault(); if (canTalk && (mode !== "answer" || canAnswer)) send(draft); }}>
-            <div className="answer-mode" role="group" aria-label="输入用途"><button type="button" aria-pressed={mode === "question"} disabled={busy || !!outbox} onClick={() => changeMode("question")}>提问</button><button type="button" aria-pressed={mode === "answer"} disabled={!canAnswer || busy || !!outbox} onClick={() => changeMode("answer")}>{mode === "answer" ? "提交答案" : "提交成果"}</button><span>{mode === "answer" ? "本次发送将正式批改" : "一起理解，再动手尝试"}</span></div>
+          {task && !needsStart && <form className={`answer-composer ${mode === "answer" ? "is-answer" : ""}`} onSubmit={(event) => { event.preventDefault(); if (canTalk && (mode !== "answer" || canAnswer)) send(draft); }}>
+            <div className="answer-mode" role="group" aria-label="输入用途"><button type="button" aria-pressed={mode === "question"} disabled={busy || !!outbox} onClick={() => changeMode("question")}>提问</button><button type="button" aria-pressed={mode === "answer"} disabled={!canAnswer || busy || !!outbox} onClick={() => changeMode("answer")}>提交答案</button></div>
             <textarea ref={input} rows={2} maxLength={mode === "answer" ? 20000 : 8000} value={draft} disabled={!task || needsStart || !!outbox} onChange={(event) => setDraft(event.target.value)} placeholder={mode === "answer" ? "写下正式答案，可以包含代码、解释和运行结果…" : "提问，或说说你想怎么学…"} aria-label={mode === "answer" ? "正式答案" : "任务问题"} onKeyDown={(event) => { if (event.key === "Enter" && !event.shiftKey && !event.nativeEvent.isComposing && mode === "question") { event.preventDefault(); if (canTalk) send(draft); } }} />
-            <div className="answer-composer-bottom"><small>{mode === "answer" ? "确认内容后点击提交；回车换行" : "Enter 发送 · Shift+Enter 换行"}</small><button className="answer-send" type="submit" disabled={!canTalk || busy || !!outbox || !draft.trim() || (mode === "answer" && !canAnswer)} aria-label={mode === "answer" ? "提交答案并批改" : "发送问题"}>{mode === "answer" && <span>提交答案</span>}<ArrowUp size={19} /></button></div>
-          </form>
-          <p className="chat-footnote">提问用于学习，正式答案按任务标准批改。未执行代码，知识掌握度尚未验证。</p>
+            <div className="answer-composer-bottom"><small>{mode === "answer" ? "正式批改，不运行代码 · 回车换行" : "Enter 发送 · Shift+Enter 换行"}</small><button className="answer-send" type="submit" disabled={!canTalk || busy || !!outbox || !draft.trim() || (mode === "answer" && !canAnswer)} aria-label={mode === "answer" ? "提交答案并批改" : "发送问题"}>{mode === "answer" && <span>提交并批改</span>}<ArrowUp size={19} /></button></div>
+          </form>}
+
         </section>
-        <aside className="surface-card today-workbench"><div className="card-heading"><div><p className="kicker">今日工作台</p><h3>选择任务，逐步学习</h3></div></div><p className="workbench-caption">{today}（北京时间） · {pending.length} 项待完成</p><p className="workbench-caption">点击卡片查看对话。未通过的往期任务会自动顺延，原排期保留。</p>
-          {loading ? <p role="status">正在加载任务…</p> : error ? <p className="form-error">{error}</p> : <><div className="task-preview-list">{rows(pending)}</div>{!pending.length && <p>今天暂无待办，可到学习进度查看记录。</p>}<details className="completed-tasks"><summary>今日已完成</summary>{rows(tasks.filter((item) => item.status === "PASSED"))}</details></>}
-          <button className="workbench-history-link" type="button" disabled={busy} onClick={() => onNavigate("progress")}>任务与记录<ArrowRight size={15} /></button>
+        <aside className="surface-card today-workbench">
+          <div className="card-heading"><h3>今日任务</h3><small>{today} · 北京时间</small></div>
+          {!loading && !error && <p className="workbench-caption">待完成 {pending.length} 项</p>}
+          {loading ? <p role="status">正在加载任务…</p> : error ? <p className="form-error">{error}</p> : <><div className="task-preview-list">{rows(pending)}</div>{!pending.length && <p>今天暂无待办，可到学习进度查看记录。</p>}<details className="completed-tasks"><summary>今日已完成 · {tasks.length - pending.length}</summary>{rows(tasks.filter((item) => item.status === "PASSED"))}</details></>}
+          <button className="workbench-history-link" type="button" disabled={busy} onClick={() => onNavigate("progress")}>查看全部任务<ArrowRight size={15} /></button>
         </aside>
       </div>
     </div>

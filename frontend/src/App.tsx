@@ -355,9 +355,10 @@ function Console({ user, token, onLogout }: { user: User; token: string; onLogou
     window.scrollTo(0, 0);
   };
 
-  const openMaterialModal = (project: Project) => {
+  const enterProject = (project: Project) => {
+    setExampleScope("");
     setProjectId(project.id);
-    setMaterialProject(project);
+    navigate("overview");
   };
 
   const deleteProject = async (project: Project) => {
@@ -417,7 +418,7 @@ function Console({ user, token, onLogout }: { user: User; token: string; onLogou
         <div className="sidebar-footer"><div className="user-chip"><span>{user.username.slice(0, 1).toUpperCase()}</span><div><strong>{user.username}</strong><small>学习者</small></div></div><button className="sidebar-icon" type="button" title="退出登录" onClick={onLogout}><LogOut size={17} /></button></div>
       </aside>
       <main className="console-main">
-        <header className="console-topbar"><button className="mobile-menu" type="button" onClick={() => setSidebarOpen(true)}><Menu size={20} /></button><div><p className="kicker">{viewLabels[view]}</p><h1 ref={workspaceHeading} tabIndex={-1}>{selectedProject ? selectedProject.name : "你的学习工作台"}</h1></div><div className="topbar-actions"><select disabled={deletingProjectId !== null} aria-label="选择学习项目" value={projectId || ""} onChange={(event) => setProjectId(event.target.value ? Number(event.target.value) : null)}><option value="">选择项目</option>{projects.map((project) => <option key={project.id} value={project.id}>{project.name}</option>)}</select><button className="icon-button" type="button" disabled={loading || deletingProjectId !== null} onClick={() => void refresh()} title="刷新"><RefreshCw size={18} /></button><button className="text-button logout-desktop" type="button" onClick={onLogout}><LogOut size={16} />退出</button></div></header>
+        <header className="console-topbar"><button className="mobile-menu" type="button" onClick={() => setSidebarOpen(true)}><Menu size={20} /></button><div><p className="kicker">{viewLabels[view]}</p><h1 ref={workspaceHeading} tabIndex={-1}>{selectedProject ? selectedProject.name : "你的学习工作台"}</h1></div><div className="topbar-actions"><select disabled={deletingProjectId !== null} aria-label="选择学习项目" value={projectId || ""} onChange={(event) => setProjectId(event.target.value ? Number(event.target.value) : null)}><option value="">选择项目</option>{projects.map((project) => <option key={project.id} value={project.id}>{project.name}</option>)}</select><button className="icon-button" type="button" disabled={loading || deletingProjectId !== null} onClick={() => void refresh()} title={view === "plan" ? "刷新计划" : "刷新"}><RefreshCw size={18} /></button><button className="text-button logout-desktop" type="button" onClick={onLogout}><LogOut size={16} />退出</button></div></header>
         {notice && <div className={`notice ${notice.tone}`} role="status">{notice.tone === "error" ? <CircleAlert size={17} /> : <CheckCircle2 size={17} />}<span>{notice.text}</span><button type="button" onClick={() => setNotice(null)}><X size={15} /></button></div>}
         <div className="page-content">
           <div hidden={view === "projects" || view === "plan"}>
@@ -431,7 +432,9 @@ function Console({ user, token, onLogout }: { user: User; token: string; onLogou
                   : <section className="surface-card plan-preview-summary">
                       <h2>{projectPlan.loading ? "正在查询学习计划…" : projectPlan.error ? "计划查询暂未成功" : discovered ? "先看看你的学习计划" : "准备好资料，开始这段学习"}</h2>
                       <p>{projectPlan.error || projectPlan.data?.generation.message || (discovered ? "浏览完整安排，满意后点击开始学习。" : "添加资料后可在计划预览中查看生成状态。")}</p>
-                      <button className="primary-button" type="button" onClick={() => navigate("plan")}>打开计划预览</button>
+                      {projectPlan.data && !projectPlan.error && !discovered && !projectPlan.data.materials.length
+                        ? <button className="primary-button" type="button" onClick={() => setMaterialProject(selectedProject)}>添加资料</button>
+                        : <button className="primary-button" type="button" onClick={() => navigate("plan")}>打开计划预览</button>}
                       <button className="text-button" type="button" onClick={() => setPlanId("")}>体验 Python 示例</button>
                     </section>)
 
@@ -442,15 +445,17 @@ function Console({ user, token, onLogout }: { user: User; token: string; onLogou
           {view === "plan" && (selectedProject && deletingProjectId !== projectId
             ? <ProjectPlanPanel key={`${user.id}:${projectId}`} token={token} projectId={selectedProject.id} data={projectPlan.data}
                 loading={projectPlan.loading} error={projectPlan.error} paused={projectPlan.paused} refresh={projectPlan.refresh}
+                onContinue={() => enterProject(selectedProject)}
                 onStarted={() => { setExampleScope(""); void projectPlan.refresh().then(() => navigate("overview")); loadTasks(); }} />
             : <p>请选择一个可用项目。</p>)}
-          {view === "projects" && <ProjectsPage projects={projects} deletingProjectId={deletingProjectId} onDelete={deleteProject} onManageRequest={() => setMaterialManagerOpen(true)} onCreateRequest={() => setCreateProjectOpen(true)} onOpenMaterial={openMaterialModal} />}
+          {view === "projects" && <ProjectsPage projects={projects} deletingProjectId={deletingProjectId} onDelete={deleteProject} onManageRequest={() => setMaterialManagerOpen(true)} onCreateRequest={() => setCreateProjectOpen(true)} currentId={projectId} canContinue={Boolean(discovered?.plan.locked_at && !projectPlan.error)}
+            onEnter={enterProject} onOpenMaterial={setMaterialProject} />}
           {view === "projects" && selectedProject && planId && <button className="text-button" type="button"
             disabled={deletingProjectId !== null} onClick={() => { setPlanId(""); navigate("overview"); }}>体验 Python 示例</button>}
         </div>
       </main>
       {createProjectOpen && <ProjectNameModal token={token} onClose={() => setCreateProjectOpen(false)} onCreated={async (project) => { setCreateProjectOpen(false); await loadProjects(); setProjectId(project.id); setMaterialProject(project); setNotice({ tone: "success", text: "项目已创建，请添加第一份资料" }); }} />}
-      {materialProject && <ProjectMaterialModal key={`${user.id}:${materialProject.id}`} token={token} userId={user.id} project={materialProject} onManage={() => { setMaterialProject(null); setMaterialManagerOpen(true); }} onClose={() => { setMaterialProject(null); void projectPlan.refresh(); }} />}
+      {materialProject && <ProjectMaterialModal key={`${user.id}:${materialProject.id}`} token={token} userId={user.id} project={materialProject} onManage={() => { setMaterialProject(null); setMaterialManagerOpen(true); }} onClose={() => { setMaterialProject(null); if (materialProject.id === projectId) void projectPlan.refresh(); }} />}
       {materialManagerOpen && <MaterialManagementModal token={token} userId={user.id} onClose={() => setMaterialManagerOpen(false)} />}
     </div>
   );
@@ -482,9 +487,9 @@ function ProjectMaterialModal({ token, userId, project, onClose, onManage }: { t
   const [busy, setBusy] = useState(false);
   const close = () => { if (!busy) onClose(); };
   useEscapeToClose(close);
-  return <SimpleModal title={`为「${project.name}」添加资料`} description="添加单份短 Markdown 后，解析完成会调用已配置模型生成首份计划；可在侧栏计划预览中查看。已有计划不会自动覆盖。" onClose={close}>
+  return <SimpleModal title={`「${project.name}」的资料`} onClose={close}>
     <ProjectMaterials token={token} userId={userId} projectId={project.id} onBusyChange={setBusy} />
-    <button className="text-button" type="button" disabled={busy} onClick={onManage}>管理已上传资料</button>
+    <button className="text-button" type="button" disabled={busy} onClick={onManage}>查看全部上传资料</button>
   </SimpleModal>;
 }
 
@@ -711,25 +716,28 @@ function LearningWorkspace({ token, view, progressTab, onNavigate, scope, projec
     </>
   );
 }
-function ProjectsPage({ projects, deletingProjectId, onDelete, onCreateRequest, onOpenMaterial, onManageRequest }: {
+export function ProjectsPage({ projects, currentId, canContinue, onEnter, deletingProjectId, onDelete, onCreateRequest, onOpenMaterial, onManageRequest }: {
+  currentId: number | null; canContinue: boolean; onEnter: (project: Project) => void;
   projects: Project[]; deletingProjectId: number | null; onDelete: (project: Project) => Promise<void>;
   onCreateRequest: () => void; onOpenMaterial: (project: Project) => void; onManageRequest: () => void;
 }) {
   const busy = deletingProjectId !== null;
-  return <>
-    <section className="page-intro">
-      <div><p className="kicker">项目空间</p><h2>从一份资料开始，完成一段学习</h2>
-        <p>每个项目都是一个学习空间。先命名，再上传你要从头学起的 Markdown 资料。</p></div>
-      <div style={{ display: "flex", gap: 10, flexWrap: "wrap" }}><button className="secondary-button" type="button" disabled={busy} onClick={onManageRequest}>管理已上传资料</button><button className="primary-button" type="button" disabled={busy} onClick={onCreateRequest}><Plus size={17} />新建项目</button></div>
-    </section>
-    <div className="project-grid">
-      {projects.length ? projects.map((project) =>
-        <article className="project-card project-management-card" key={project.id}>
-          <button className="project-card-open" type="button" disabled={busy} onClick={() => onOpenMaterial(project)}>
-            <div className="project-card-top"><span className="project-id">#{project.id}</span></div>
-            <h3>{project.name}</h3><p>点击添加或继续添加学习资料</p>
-            <dl><div><dt>资料入口</dt><dd>添加 Markdown</dd></div></dl>
+  return <section className="surface-card project-list" aria-label="我的项目">
+    <div className="project-tools">
+      <h2>我的项目 · {projects.length}</h2>
+      <button className="text-button" type="button" disabled={busy} onClick={onManageRequest}>全部资料</button>
+      {projects.length > 0 && <button className="primary-button" type="button" disabled={busy} onClick={onCreateRequest}><Plus size={17} />新建项目</button>}
+    </div>
+    {projects.length ? projects.map((project) =>
+        <article className="project-line" key={project.id}>
+          <div className="project-info">
+            <h3>{project.name}{currentId === project.id && <span className="status-pill status-ready">当前项目</span>}</h3>
+            <small>创建于 {new Date(project.created_at).toLocaleDateString("zh-CN", { timeZone: "Asia/Shanghai" })}</small>
+          </div>
+          <button type="button" className="secondary-button" disabled={busy} onClick={() => onEnter(project)}>
+            {currentId === project.id && canContinue ? "继续学习" : "进入项目"}
           </button>
+          <button type="button" className="text-button" disabled={busy} onClick={() => onOpenMaterial(project)}>管理资料</button>
           <details className="project-actions" onKeyDown={(event) => {
             if (event.key === "Escape") { event.currentTarget.open = false; event.currentTarget.querySelector("summary")?.focus(); }
           }}>
@@ -742,8 +750,7 @@ function ProjectsPage({ projects, deletingProjectId, onDelete, onCreateRequest, 
           </details>
         </article>,
       ) : <EmptyState icon={<FolderKanban size={22} />} title="还没有学习项目" text="创建第一个项目，随后上传第一份资料。" action="新建项目" onClick={onCreateRequest} />}
-    </div>
-  </>;
+  </section>;
 }
 
 function ExampleEvidenceModal({ task, savedEvidence, onClose, onExampleSubmit }: { task: Task; savedEvidence?: EvidenceSubmission; onClose: () => void; onExampleSubmit: (evidence: EvidenceSubmission) => Promise<string> }) {

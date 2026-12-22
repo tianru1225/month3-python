@@ -6,10 +6,11 @@ import "./planPreview.css";
 type PreviewTask = Omit<Task, "prerequisites" | "prerequisites_complete"> & {
   prerequisite_task_ids: number[];
 };
-type Preview = {
+export type Preview = {
   plan: {
     id: number;
     project_id: number;
+    updated_at: string;
     locked_at: string | null;
     content: Record<string, unknown>;
   };
@@ -23,11 +24,11 @@ function message(error: unknown): string {
   return error instanceof Error ? error.message : "请求失败，请稍后重试。";
 }
 
-export default function PlanPreview({ token, projectId, planId, generating = false, onStarted }: {
+export default function PlanPreview({ token, projectId, planId, generating = false, snapshot, onStarted, onContinue, onStarting }: {
   token: string; projectId: number; planId: number; generating?: boolean;
-  onStarted?: () => void;
+  snapshot?: Preview; onStarted?: () => void; onContinue?: () => void; onStarting?: (value: boolean) => void;
 }) {
-  const [preview, setPreview] = useState<Preview | null>(null);
+  const [preview, setPreview] = useState<Preview | null>(snapshot ?? null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const [notice, setNotice] = useState("");
@@ -58,20 +59,30 @@ export default function PlanPreview({ token, projectId, planId, generating = fal
     }
   }, [path, token, projectId, planId]);
 
+  const embedded = Boolean(snapshot);
   useEffect(() => {
     setNotice("");
-    void load();
+    if (!embedded) void load();
     return () => {
       currentRequest.current?.abort();
       currentRequest.current = null;
     };
-  }, [load]);
+  }, [load, embedded]);
+
+  // Project navigation already fetches a full preview. Keep direct links independent.
+  useEffect(() => {
+    if (snapshot && !currentRequest.current) {
+      setPreview(snapshot);
+      setError("");
+    }
+  }, [snapshot]);
 
   const start = async () => {
-    if (!preview || currentRequest.current || preview.plan.locked_at || generating) return;
+    if (!preview?.can_start || currentRequest.current || preview.plan.locked_at || generating) return;
     const controller = new AbortController();
     currentRequest.current = controller;
     const timer = window.setTimeout(() => controller.abort(), 15_000);
+    onStarting?.(true);
     setBusy(true);
     setError("");
     setNotice("");
@@ -93,41 +104,51 @@ export default function PlanPreview({ token, projectId, planId, generating = fal
       if (currentRequest.current === controller) {
         currentRequest.current = null;
         setBusy(false);
+        onStarting?.(false);
       }
     }
   };
 
-  return <section className="plan-preview" aria-labelledby="plan-preview-title" aria-busy={busy}>
-    <header className="plan-preview-header">
-      <div><p className="kicker">学习计划</p><h1 id="plan-preview-title">先看看接下来怎么学</h1></div>
+  const locked = Boolean(preview?.plan.locked_at);
+  return <section className="plan-preview" aria-label="学习计划" aria-busy={busy}>
+    {!snapshot && <header className="plan-preview-header">
+      <h1>学习计划</h1>
       <button className="secondary-button" type="button" disabled={busy} onClick={() => void load()}>刷新预览</button>
-    </header>
+    </header>}
     {error && <p className="form-error" role="alert">{error}</p>}
     {notice && <p className="plan-preview-notice" role="status">{notice}</p>}
     {busy && <p role="status">正在处理，请稍候…</p>}
     {preview && <>
-      <div className="surface-card plan-preview-summary">
-        <strong>{preview.plan.locked_at ? "当前计划已固定" : "当前计划可预览"}</strong>
-        <p>{preview.plan.locked_at ? "开始学习后保留当前内容；任务的顺延、排期和复习会在后续逐步接入。" : "预览不会开始学习。点击下方按钮后，将固定当前计划，之后不能整份重新生成。"}</p>
-        <p>{preview.tasks.length} 项任务 · 预计 {preview.tasks.reduce((sum, task) => sum + task.estimated_minutes, 0)} 分钟，可按自己的节奏完成</p>
-        {preview.plan.content.lifecycle_fixture === true && <p className="example-note">这是专门创建的验收计划，未调用模型生成。</p>}
-        {preview.adjustment_direction && <p>本次调整方向：{preview.adjustment_direction}</p>}
-        {!preview.plan.locked_at && <p className="workbench-caption">开始前可以在侧栏“计划预览”填写调整方向重新生成；开始后保留当前内容和学习进度。</p>}
+      <div className="plan-overview">
+        <span className="status-pill status-ready">{locked ? "已固定" : "待确认"}</span>
+        <span>{preview.tasks.length} 项任务 · 预计 {preview.tasks.reduce((sum, task) => sum + task.estimated_minutes, 0)} 分钟</span>
+        {locked && onContinue && <button type="button" className="primary-button" disabled={busy} onClick={onContinue}>继续学习 →</button>}
       </div>
+      {preview.plan.content.lifecycle_fixture === true && <p className="example-note">这是专门创建的验收计划，未调用模型生成。</p>}
+      {preview.adjustment_direction && <details><summary>本次调整方向</summary><p>{preview.adjustment_direction}</p></details>}
       <ol className="plan-preview-tasks">
-        {preview.tasks.map((task) => <li key={task.id} className="surface-card">
-          <div className="plan-preview-task-meta">第 {task.position} 项 · {task.estimated_minutes} 分钟 · {task.scheduled_date || "尚未排期"}</div>
-          <h2>{task.title}</h2><p>{task.objective}</p>
-          <details><summary>学习步骤与完成要求</summary><p>{task.instructions}</p>
-            <ol>{task.steps.map((step, index) => <li key={index}>{step}</li>)}</ol>
-            <p>提交成果：{task.deliverable}</p>
-            <ul>{task.acceptance_criteria.map((item, index) => <li key={index}>{item}</li>)}</ul>
-            {task.prerequisite_task_ids.length > 0 && <p>前置任务：{task.prerequisite_task_ids.map((id) => preview.tasks.find((item) => item.id === id)?.title || `任务 #${id}`).join("、")}</p>}
+        {preview.tasks.map(task => <li key={task.id}>
+          <details>
+            <summary>
+              <span className="plan-index">{task.position}</span><strong>{task.title}</strong>
+              <small>{task.scheduled_date ? "原定 " + task.scheduled_date : "未排期"}</small>
+              <small>{task.estimated_minutes} 分钟</small>
+            </summary>
+            <div className="plan-requirements">
+              <strong>学习目标</strong><p>{task.objective}</p><p>{task.instructions}</p>
+              <ol>{task.steps.map((step, index) => <li key={index}>{step}</li>)}</ol>
+              <strong>提交成果</strong><p>{task.deliverable}</p>
+              <strong>验收标准</strong><ul>{task.acceptance_criteria.map((item, index) => <li key={index}>{item}</li>)}</ul>
+              {task.prerequisite_task_ids.length > 0 && <p>前置任务：{task.prerequisite_task_ids.map(id => preview.tasks.find(item => item.id === id)?.title || `任务 #${id}`).join("、")}</p>}
+            </div>
           </details>
         </li>)}
       </ol>
       {!preview.tasks.length && <p>计划还没有任务，补全后才能开始。</p>}
-      {!preview.plan.locked_at && <button className="primary-button" type="button" disabled={busy || generating || !preview.can_start} onClick={() => void start()}>开始学习，固定计划</button>}
+      {!locked && <div className="plan-overview">
+        <span>开始后计划将固定，无法整份重新生成。</span>
+        <button className="primary-button" type="button" disabled={busy || generating || !preview.can_start || !preview.tasks.length} onClick={() => void start()}>开始学习，固定计划</button>
+      </div>}
     </>}
   </section>;
 }

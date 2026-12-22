@@ -16,13 +16,14 @@ function requestId(): string {
   return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-${hex.slice(12, 16)}-${hex.slice(16, 20)}-${hex.slice(20)}`;
 }
 
-export default function ProjectPlanPanel({ token, projectId, data, loading, error, paused, refresh, onStarted }: {
+export default function ProjectPlanPanel({ token, projectId, data, loading, error, paused, refresh, onContinue, onStarted }: {
   token: string; projectId: number; data: ProjectPlanState | null; loading: boolean;
-  error: string; paused: boolean; refresh: () => Promise<void>; onStarted: () => void;
+  error: string; paused: boolean; refresh: () => Promise<void>; onContinue: () => void; onStarted: () => void;
 }) {
   const [materialId, setMaterialId] = useState("");
   const [direction, setDirection] = useState("");
   const [submitting, setSubmitting] = useState(false);
+  const [starting, setStarting] = useState(false);
   const [message, setMessage] = useState("");
   const operation = useRef<AbortController | null>(null);
   const intent = useRef<Intent | null>(null);
@@ -32,10 +33,11 @@ export default function ProjectPlanPanel({ token, projectId, data, loading, erro
   useEffect(() => {
     if (!ready.some(item => String(item.material_id) === materialId)) setMaterialId(String(ready[0]?.material_id || ""));
   }, [data, materialId]);
+  useEffect(() => { setStarting(false); }, [data?.preview?.plan.id]);
   useEffect(() => () => { operation.current?.abort(); operation.current = null; }, []);
 
   const generate = async () => {
-    if (!data || operation.current || generating || locked || !materialId || error) return;
+    if (!data || starting || operation.current || generating || locked || !materialId || error) return;
     const input = { material_id: Number(materialId), adjustment_direction: direction.trim() };
     let body = intent.current;
     if (!body || body.material_id !== input.material_id || body.adjustment_direction !== input.adjustment_direction) {
@@ -66,17 +68,16 @@ export default function ProjectPlanPanel({ token, projectId, data, loading, erro
     }
   };
 
-  return <div className="project-plan-panel">
-    <section className="page-intro"><div><p className="kicker">计划预览</p><h2>看看这段学习怎样安排</h2><p>开始前可以调整；开始后保留当前计划与学习进度。</p></div>
-      <button className="secondary-button" type="button" disabled={submitting || loading} onClick={() => void refresh()}>刷新状态</button>
-    </section>
+  return <section className="surface-card project-plan-panel">
+    <h2>学习安排</h2>
     {loading && <p role="status">正在读取当前项目计划…</p>}
     {error && <p className="form-error" role="alert">{error}。下面如有内容，为最近一次成功读取的结果。</p>}
-    {paused && <p role="status">自动查询已暂停，后台仍可能继续生成。稍后点击刷新状态即可，无需再次生成。</p>}
+    {paused && <p role="status">自动查询已暂停，后台仍可能继续生成。稍后点击顶部刷新即可，无需再次生成。</p>}
     {message && <p role="status">{message}</p>}
-    {data?.generation.message && <p className={generating ? "plan-preview-notice" : "workbench-caption"} role="status">{data.generation.message}</p>}
-    {data && !locked && <section className="surface-card plan-generation-form">
-      <h3>{data.preview ? "想调整一下学习安排？" : "准备第一份学习计划"}</h3>
+    {data?.generation.message && (!data.preview || generating || ["failed", "unavailable"].includes(data.generation.status)) && <p className={generating ? "plan-preview-notice" : "workbench-caption"} role="status">{data.generation.message}</p>}
+    {data && !locked && <details key={data.preview?.plan.id ?? "new"} open={!data.preview} className="plan-adjustment">
+      <summary>{data.preview ? "调整计划" : "准备第一份学习计划"}</summary>
+      <div className="plan-generation-form">
       <p>单份资料解析完成后会尝试自动生成首份计划。当前仅支持一份不超过6000字符的Markdown，生成1–6项任务。</p>
       {ready.length ? <>
         <label>本次使用的资料<select value={materialId} disabled={submitting || generating} onChange={event => setMaterialId(event.target.value)}>
@@ -85,14 +86,15 @@ export default function ProjectPlanPanel({ token, projectId, data, loading, erro
         {ready.length > 1 && <p className="workbench-caption">当前项目有多份资料，本次只使用你选中的这一份。</p>}
         <label>调整方向（可选）<textarea rows={3} maxLength={2000} value={direction} disabled={submitting || generating}
           onChange={event => setDirection(event.target.value)} placeholder="例如：先举例再解释，每项任务增加一个小练习" /></label>
-        <button className="primary-button" type="button" disabled={submitting || generating || Boolean(error) || data.generation.status === "unavailable"} onClick={() => void generate()}>
+        <button className="primary-button" type="button" disabled={starting || submitting || generating || Boolean(error) || data.generation.status === "unavailable"} onClick={() => void generate()}>
           {submitting ? "正在提交…" : generating ? "正在生成…" : data.preview ? "按调整方向重新生成" : "生成学习计划"}
         </button>
       </> : <p>还没有已解析完成的资料，请在“学习项目”中添加资料或处理解析失败。</p>}
       <p className="workbench-caption">选中的资料与调整方向会发送给已配置的模型。生成失败保留原计划，成功后替换；已开始学习后不能整份重新生成。</p>
-    </section>}
-    {data?.preview && <PlanPreview key={`${data.preview.plan.id}:${data.preview.plan.updated_at}:${data.preview.plan.locked_at}`}
+      </div>
+    </details>}
+    {data?.preview && <PlanPreview key={`${data.preview.plan.id}`}
       token={token} projectId={projectId} planId={data.preview.plan.id} generating={generating || submitting || Boolean(error) || !["idle", "succeeded", "failed"].includes(data.generation.status)}
-      onStarted={onStarted} />}
-  </div>;
+      snapshot={data.preview} onStarted={onStarted} onStarting={setStarting} onContinue={!error ? onContinue : undefined} />}
+  </section>;
 }

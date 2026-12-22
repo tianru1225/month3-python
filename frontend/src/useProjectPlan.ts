@@ -1,14 +1,11 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { getJson } from "./api/client";
 
+import type { Preview } from "./PlanPreview";
+
 export type ProjectPlanState = {
   project_id: number;
-  preview: null | {
-    plan: { id: number; project_id: number; locked_at: string | null; updated_at: string; content: Record<string, unknown> };
-    adjustment_direction: string;
-    can_start: boolean;
-    tasks: { id: number; title: string }[];
-  };
+  preview: Preview | null;
   materials: { material_id: number; name: string; parse_status: string }[];
   generation: { status: string; job_id: string | null; message: string };
 };
