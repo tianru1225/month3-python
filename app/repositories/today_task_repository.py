@@ -1,7 +1,7 @@
 from datetime import date, datetime
 
-from sqlalchemy import and_, or_, select
-from sqlalchemy.orm import Session
+from sqlalchemy import and_, func, or_, select
+from sqlalchemy.orm import Session, load_only
 
 from app.models.learning_plan import LearningPlan
 from app.models.learning_project import LearningProject
@@ -84,3 +84,32 @@ def prerequisite_states_by_task(
     for task_id, prerequisite_id, status in db.execute(statement):
         grouped.setdefault(task_id, []).append((prerequisite_id, status))
     return grouped
+
+
+def count_plan_progress(db: Session, *, plan_id: int) -> tuple[int, int]:
+    total, passed = db.execute(
+        select(
+            func.count(LearningTask.id),
+            func.count(LearningTask.id).filter(LearningTask.status == TaskStatus.PASSED.value),
+        ).where(LearningTask.plan_id == plan_id)
+    ).one()
+    return total, passed
+
+
+def list_progress_tasks(
+    db: Session, *, plan_id: int, title: str, task_id: int | None,
+    status: TaskStatus | None, after_position: int, limit: int,
+) -> list[LearningTask]:
+    # Within a fixed plan position is unique and does not change on grading.
+    statement = (
+        select(LearningTask)
+        .options(load_only(LearningTask.id, LearningTask.position, LearningTask.title, LearningTask.status))
+        .where(LearningTask.plan_id == plan_id, LearningTask.position > after_position)
+    )
+    if task_id is not None:
+        statement = statement.where(LearningTask.id == task_id)
+    if title:
+        statement = statement.where(LearningTask.title.icontains(title, autoescape=True))
+    if status is not None:
+        statement = statement.where(LearningTask.status == status.value)
+    return list(db.scalars(statement.order_by(LearningTask.position).limit(limit)))

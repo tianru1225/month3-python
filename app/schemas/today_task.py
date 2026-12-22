@@ -21,3 +21,20 @@ class TodayTasksResponse(BaseModel):
     plan_id: int
     target_date: date
     tasks: list[TodayTaskResponse]
+
+
+class ProgressTask(BaseModel):
+    id: int
+    position: int
+    title: str
+    status: TaskStatus
+    prerequisites_complete: bool
+
+
+class TaskProgressPage(BaseModel):
+    project_id: int
+    plan_id: int
+    total: int
+    passed: int
+    items: list[ProgressTask]
+    next_after_position: int | None

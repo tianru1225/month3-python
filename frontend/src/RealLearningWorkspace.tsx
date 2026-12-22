@@ -4,15 +4,14 @@ import { getJson, postJson } from "./api/client";
 import type { Task } from "./api/client";
 import { ChatContent } from "./LearningChat";
 import { carryoverLabel } from "./learningTasks";
+import TaskProgress from "./TaskProgress";
 import "./answerChat.css";
 
 type Message = { id: number; role: string; content: string; request_id: string | null; reply_to_id: number | null; evidence_id: number | null; status: "PENDING" | "COMPLETE" | "FAILED"; error_message: string | null; can_retry: boolean };
 type Conversation = { task: Task; conversation_id: number | null; messages: Message[]; next_before_id: number | null; latest_evidence: { id: number; attempt_number: number; text_content: string } | null; latest_evaluation: { final_decision: string | null; model_result: Record<string, unknown> | null } | null };
-type HistoryItem = { conversation_id: number; task_id: number; title: string; status: string; created_at: string };
-type History = { items: HistoryItem[]; next_before_id: number | null };
 type Mode = "question" | "answer";
 type Outbox = { request_id: string; content: string; mode: Mode };
-type Props = { token: string; scope: string; projectId: number; planId: number; view: string; today: string; tasks: Task[]; loading: boolean; error: string; onNavigate: (view: "overview" | "progress" | "plan") => void; onExample: () => void; onRefresh: () => void };
+type Props = { token: string; scope: string; projectId: number; planId: number; view: string; today: string; tasks: Task[]; loading: boolean; error: string; onNavigate: (view: "overview" | "progress") => void; refreshKey: number; onRefresh: () => void };
 const statusName = (value: string) => ({ DRAFT: "待开始", READY: "可开始", IN_PROGRESS: "进行中", SUBMITTED: "待评价", PASSED: "已通过", REVISION_REQUIRED: "待修订" }[value] || value);
 const errorText = (error: unknown) => error instanceof Error ? error.message : "请求失败，请刷新核对。";
 function readSelected(key: string): number | null {
@@ -30,7 +29,7 @@ function Waiting({ grading = false }: { grading?: boolean }) {
   return <div className="answer-waiting" role="status"><span className="answer-sprout" aria-hidden="true"><Sprout size={27} /></span><span>{grading ? "正在核对你的答案" : "正在准备回答"}<span className="answer-dots" aria-hidden="true"><i /><i /><i /></span></span></div>;
 }
 
-export default function RealLearningWorkspace({ token, scope, projectId, planId, view, today, tasks, loading, error, onNavigate, onExample, onRefresh }: Props) {
+export default function RealLearningWorkspace({ token, scope, projectId, planId, view, today, tasks, loading, error, onNavigate, refreshKey, onRefresh }: Props) {
   const base = `/projects/${projectId}/plans/${planId}`;
   const selectedKey = `learning.server-task.${scope}.${planId}`;
   const [taskId, setTaskId] = useState<number | null>(() => readSelected(selectedKey));
@@ -43,10 +42,8 @@ export default function RealLearningWorkspace({ token, scope, projectId, planId,
   const [operationKind, setOperationKind] = useState<"start" | "question" | "answer">("question");
   const [reading, setReading] = useState(false);
   const [notice, setNotice] = useState("");
-  const [query, setQuery] = useState("");
-  const [history, setHistory] = useState<History>({ items: [], next_before_id: null });
-  const [historyError, setHistoryError] = useState("");
-  const [historyBusy, setHistoryBusy] = useState(false);
+  const lastRead = useRef<{ id: number; status: string } | null>(null);
+  const rechecked = useRef("");
   const operation = useRef<AbortController | null>(null);
   const reads = useRef<AbortController | null>(null);
   const generation = useRef(0);
@@ -58,6 +55,7 @@ export default function RealLearningWorkspace({ token, scope, projectId, planId,
 
   useEffect(() => { alive.current = true; return () => { alive.current = false; operation.current?.abort(); reads.current?.abort(); }; }, []);
   const apply = useCallback((value: Conversation) => {
+    lastRead.current = { id: value.task.id, status: value.task.status };
     setData(value);
     // Only remove the transport draft once the server confirms this request ID.
     try {
@@ -67,7 +65,7 @@ export default function RealLearningWorkspace({ token, scope, projectId, planId,
       }
     } catch { /* Keep the visible transport warning for manual recovery. */ }
   }, [outboxKey]);
-  const refreshConversation = useCallback(async () => {
+  const refreshConversation = useCallback(async (manual = false) => {
     if (!taskId || operation.current) return;
     const sequence = ++generation.current;
     reads.current?.abort();
@@ -76,10 +74,20 @@ export default function RealLearningWorkspace({ token, scope, projectId, planId,
     setReading(true);
     try {
       const value = await getJson<Conversation>(`${base}/tasks/${taskId}/conversation`, token, controller.signal);
-      if (alive.current && sequence === generation.current) { apply(value); setNotice(""); }
+      if (alive.current && sequence === generation.current) {
+        if (value.task.id !== taskId || value.task.plan_id !== planId) throw new Error("对话与当前任务不匹配。");
+        const prior = lastRead.current;
+        apply(value);
+        setNotice("");
+        if (manual || (prior?.id === taskId && prior.status !== value.task.status)) onRefresh();
+      }
     } catch (err) { if (alive.current && sequence === generation.current) setNotice(errorText(err)); }
-    finally { window.clearTimeout(timer); if (alive.current && sequence === generation.current) setReading(false); }
-  }, [taskId, base, token, apply]);
+    finally {
+      window.clearTimeout(timer);
+      if (reads.current === controller) reads.current = null;
+      if (alive.current && sequence === generation.current) setReading(false);
+    }
+  }, [taskId, planId, base, token, apply, onRefresh]);
 
   useEffect(() => {
     setData(null); setDraft(""); setNotice(""); setOutbox(null); setMode("question"); nearBottom.current = true;
@@ -100,25 +108,27 @@ export default function RealLearningWorkspace({ token, scope, projectId, planId,
   // Poll only a known pending reply. Reads never start a task or call the model.
   useEffect(() => {
     if (!last || last.status !== "PENDING" || last.can_retry || busy) return;
-    const timer = window.setInterval(() => void refreshConversation(), 3000);
+    const timer = window.setInterval(() => { if (!reads.current) void refreshConversation(); }, 3000);
     return () => window.clearInterval(timer);
   }, [last?.id, last?.status, last?.can_retry, busy, refreshConversation]);
   useEffect(() => {
     const fresh = tasks.find((task) => task.id === taskId);
-    if (fresh) setData((current) => current ? { ...current, task: fresh } : current);
-  }, [tasks, taskId]);
+    if (!fresh || !data || data.task.id !== taskId) return;
+    // Initial list and conversation reads can land on opposite sides of a grade.
+    // Reconcile at most once per mismatch, even if a service keeps returning stale data.
+    if (data.task.status !== fresh.status) {
+      const pair = `${taskId}:${data.task.status}:${fresh.status}`;
+      if (rechecked.current !== pair && !operation.current && !reads.current) {
+        rechecked.current = pair;
+        void refreshConversation(true);
+      }
+      return;
+    }
+    rechecked.current = "";
+    setData((current) => current?.task.id === taskId ? { ...current, task: fresh } : current);
+  }, [tasks, taskId, data?.task.id, data?.task.status, refreshConversation]);
   useEffect(() => { if (thread.current && nearBottom.current) thread.current.scrollTop = thread.current.scrollHeight; }, [taskId, last?.id, last?.status, busy, outbox]);
   useEffect(() => { if (input.current) { input.current.style.height = "auto"; input.current.style.height = `${Math.min(input.current.scrollHeight, 180)}px`; } }, [draft, taskId, mode]);
-
-  const loadHistory = useCallback(async (before?: number) => {
-    setHistoryBusy(true);
-    try {
-      const value = await getJson<History>(`${base}/task-conversations${before ? `?before_id=${before}` : ""}`, token, AbortSignal.timeout(15_000));
-      if (alive.current) { setHistory((old) => ({ ...value, items: before ? [...old.items, ...value.items] : value.items })); setHistoryError(""); }
-    } catch (err) { if (alive.current) setHistoryError(errorText(err)); }
-    finally { if (alive.current) setHistoryBusy(false); }
-  }, [base, token]);
-  useEffect(() => { if (view === "progress") void loadHistory(); }, [view, loadHistory]);
 
   const select = (id: number) => {
     if (operation.current) return;
@@ -184,8 +194,19 @@ export default function RealLearningWorkspace({ token, scope, projectId, planId,
       <div className="learning-mobile-tabs"><button type="button" onClick={() => setPane("tasks")}>今日任务</button><button type="button" onClick={() => setPane("chat")}>学习对话</button></div>
       <div className={`today-learning-layout mobile-${pane}`}>
         <section className="surface-card learning-chat answer-chat">
-          <div className="card-heading"><div><p className="kicker">任务学习</p><h3>{task ? `#${task.id} ${task.title}` : "选择右侧任务"}</h3></div><button className="text-button" type="button" disabled={!taskId || busy || reading} onClick={() => void refreshConversation()}><RefreshCw size={15} />刷新对话</button></div>
-          {task && <div className="evidence-task-summary"><span className="status-pill">{statusName(task.status)}</span><p>{task.objective}</p><small>交付内容：{task.deliverable}</small></div>}
+          <div className="card-heading"><div><p className="kicker">任务学习</p><h3>{task ? `#${task.id} ${task.title}` : "选择右侧任务"}</h3></div><button className="text-button" type="button" disabled={!taskId || busy || reading} onClick={() => void refreshConversation(true)}><RefreshCw size={15} />刷新对话</button></div>
+          {task && <div className="evidence-task-summary">
+            <span className="status-pill">{statusName(task.status)}</span><p>{task.objective}</p><small>交付内容：{task.deliverable}</small>
+            <details key={task.id} className="task-requirements">
+              <summary>步骤与验收标准</summary>
+              <p>原排期：{task.scheduled_date || "未排期"} · 预计 {task.estimated_minutes} 分钟</p>
+              <p>{task.instructions}</p>
+              <ol>{task.steps.map((step, i) => <li key={i}>{step}</li>)}</ol>
+              <strong>验收标准</strong>
+              <ul>{task.acceptance_criteria.map((item, i) => <li key={i}>{item}</li>)}</ul>
+              {task.prerequisites.length > 0 && <p>前置任务：{task.prerequisites.map((p) => `#${p.task_id} ${statusName(p.status)}`).join("、")}</p>}
+            </details>
+          </div>}
           {reading && <p role="status">正在读取服务器记录…</p>}
           {notice && <p className="form-error" role="alert">{notice}</p>}
           <div className="learning-chat-thread learning-chat-messages answer-thread" ref={thread} aria-label="任务对话" onScroll={() => { const element = thread.current; if (element) nearBottom.current = element.scrollHeight - element.scrollTop - element.clientHeight < 90; }}>
@@ -215,18 +236,11 @@ export default function RealLearningWorkspace({ token, scope, projectId, planId,
         </section>
         <aside className="surface-card today-workbench"><div className="card-heading"><div><p className="kicker">今日工作台</p><h3>选择任务，逐步学习</h3></div></div><p className="workbench-caption">{today}（北京时间） · {pending.length} 项待完成</p><p className="workbench-caption">点击卡片查看对话。未通过的往期任务会自动顺延，原排期保留。</p>
           {loading ? <p role="status">正在加载任务…</p> : error ? <p className="form-error">{error}</p> : <><div className="task-preview-list">{rows(pending)}</div>{!pending.length && <p>今天暂无待办，可到学习进度查看记录。</p>}<details className="completed-tasks"><summary>今日已完成</summary>{rows(tasks.filter((item) => item.status === "PASSED"))}</details></>}
-          <button className="workbench-history-link" type="button" disabled={busy} onClick={() => onNavigate("progress")}>任务与对话记录<ArrowRight size={15} /></button>
+          <button className="workbench-history-link" type="button" disabled={busy} onClick={() => onNavigate("progress")}>任务与记录<ArrowRight size={15} /></button>
         </aside>
       </div>
     </div>
-    {view === "progress" && <section className="learning-progress"><div className="page-intro"><h2>任务与对话记录</h2><p>每个任务保留一段服务端对话；切换任务不会覆盖其他任务记录。</p></div>
-      <form className="task-history-tools" onSubmit={(event) => { event.preventDefault(); const id = Number(query.replace(/^#/, "").trim()); if (Number.isSafeInteger(id) && id > 0) select(id); else setHistoryError("请输入当前计划内的数字任务 ID。"); }}><label>按任务 ID 查看<input value={query} onChange={(event) => setQuery(event.target.value)} placeholder="例如 123" /></label><button className="secondary-button" disabled={busy} type="submit">查询对话</button></form>
-      {historyError && <p className="form-error">{historyError}</p>}
-      {history.items.map((item) => <article className="surface-card task-history-card" key={item.conversation_id}><div><small>#{item.task_id} · {statusName(item.status)}</small><h3>{item.title}</h3><p>对话创建于 {new Date(item.created_at).toLocaleString("zh-CN")}</p></div><button className="secondary-button" type="button" disabled={busy} onClick={() => select(item.task_id)}>查看对话</button></article>)}
-      {history.next_before_id && <button className="secondary-button" type="button" disabled={historyBusy} onClick={() => void loadHistory(history.next_before_id!)}>加载更早记录</button>}
-      {!historyBusy && !history.items.length && <p>尚无服务端任务对话。旧版本本机演示记录不会自动上传。</p>}
-      <p className="workbench-caption">当前仅提供已开始对话的任务列表和任务ID精确查询；全量任务名称搜索及真实知识复习后续接入。</p>
-      <button className="text-button" type="button" disabled={busy} onClick={onExample}>体验Python学习与复习示例</button><button className="text-button" type="button" disabled={busy} onClick={() => onNavigate("plan")}>查看计划预览</button>
-    </section>}
+    {view === "progress" && <TaskProgress token={token} projectId={projectId} planId={planId}
+      refreshKey={refreshKey} busy={busy} onSelect={select} statusName={statusName} />}
   </>;
 }

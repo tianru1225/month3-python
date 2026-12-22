@@ -5,12 +5,16 @@ from sqlalchemy.orm import Session
 
 from app.models.learning_task import LearningTask, TaskStatus
 from app.repositories.today_task_repository import (
+    count_plan_progress,
     get_plan_for_project,
+    list_progress_tasks,
     list_tasks_for_date,
     prerequisite_states_by_task,
 )
 from app.schemas.today_task import (
     PrerequisiteTaskStatus,
+    ProgressTask,
+    TaskProgressPage,
     TodayTaskResponse,
     TodayTasksResponse,
 )
@@ -98,4 +102,40 @@ def list_today_tasks_or_raise(
         plan_id=plan.id,
         target_date=target_date,
         tasks=tasks,
+    )
+
+
+def get_task_progress(
+    db: Session, *, project_id: int, plan_id: int, user_id: int,
+    title: str, task_id: int | None, task_status: TaskStatus | None,
+    after_position: int, limit: int,
+) -> TaskProgressPage:
+    plan = get_plan_for_project(
+        db, project_id=project_id, plan_id=plan_id, user_id=user_id,
+    )
+    if plan is None:
+        raise _not_found()
+    if "\x00" in title:
+        raise HTTPException(status_code=422, detail="任务名称包含无效字符")
+    total, passed = count_plan_progress(db, plan_id=plan.id)
+    rows = list_progress_tasks(
+        db, plan_id=plan.id, title=title.strip(), task_id=task_id,
+        status=task_status, after_position=after_position, limit=limit + 1,
+    )
+    page = rows[:limit]
+    dependencies = prerequisite_states_by_task(
+        db, plan_id=plan.id, task_ids=[task.id for task in page],
+    )
+    return TaskProgressPage(
+        project_id=project_id, plan_id=plan.id, total=total, passed=passed,
+        items=[
+            ProgressTask(
+                id=task.id, position=task.position, title=task.title, status=TaskStatus(task.status),
+                prerequisites_complete=all(
+                    state == TaskStatus.PASSED.value for _, state in dependencies.get(task.id, [])
+                ),
+            )
+            for task in page
+        ],
+        next_after_position=page[-1].position if len(rows) > limit else None,
     )

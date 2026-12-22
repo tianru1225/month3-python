@@ -287,7 +287,12 @@ function Console({ user, token, onLogout }: { user: User; token: string; onLogou
   const [taskLoading, setTaskLoading] = useState(false);
   const [taskError, setTaskError] = useState("");
   const [taskRefresh, setTaskRefresh] = useState(0);
-  const loadTasks = () => setTaskRefresh((value) => value + 1);
+  const loadTasks = useCallback(() => {
+    // Discard the previous snapshot in the same render as a new grade.
+    setTasks([]);
+    setTaskLoading(true);
+    setTaskRefresh((value) => value + 1);
+  }, []);
 
   useEffect(() => {
     const updateDate = () => {
@@ -296,10 +301,22 @@ function Console({ user, token, onLogout }: { user: User; token: string; onLogou
       setExampleDate(localDate(now));
     };
     const timer = window.setInterval(updateDate, 30_000);
-    window.addEventListener("focus", updateDate);
-    document.addEventListener("visibilitychange", updateDate);
-    return () => { window.clearInterval(timer); window.removeEventListener("focus", updateDate); document.removeEventListener("visibilitychange", updateDate); };
-  }, []);
+    let resumeTimer: number | undefined;
+    const resume = () => {
+      window.clearTimeout(resumeTimer);
+      if (!document.hidden) {
+        resumeTimer = window.setTimeout(() => { updateDate(); loadTasks(); }, 100);
+      }
+    };
+    window.addEventListener("focus", resume);
+    document.addEventListener("visibilitychange", resume);
+    return () => {
+      window.clearInterval(timer);
+      window.clearTimeout(resumeTimer);
+      window.removeEventListener("focus", resume);
+      document.removeEventListener("visibilitychange", resume);
+    };
+  }, [loadTasks]);
 
   useEffect(() => {
     let active = true;
@@ -410,7 +427,7 @@ function Console({ user, token, onLogout }: { user: User; token: string; onLogou
                 ? (exampleMode || (planId && !projectPlan.error)
                   ? (exampleMode
                     ? <LearningWorkspace key={`${user.id}:${projectId}:example`} view={view} progressTab={progressTab} onNavigate={navigate} token={token} scope={`${user.id}.${projectId}`} projectId={projectId} today={exampleDate} planId={planId} onPlanChange={setPlanId} tasks={tasks} loading={loading || taskLoading} error={taskError} />
-                    : <RealLearningWorkspace key={`${user.id}:${projectId}:${planId}`} token={token} scope={`${user.id}.${projectId}`} projectId={selectedProject.id} planId={Number(planId)} view={view} today={targetDate} tasks={tasks} loading={taskLoading} error={taskError} onNavigate={navigate} onExample={() => setPlanId("")} onRefresh={loadTasks} />)
+                    : <RealLearningWorkspace key={`${user.id}:${projectId}:${planId}`} token={token} scope={`${user.id}.${projectId}`} projectId={selectedProject.id} planId={Number(planId)} view={view} today={targetDate} tasks={tasks} loading={taskLoading} error={taskError} onNavigate={navigate} refreshKey={taskRefresh} onRefresh={loadTasks} />)
                   : <section className="surface-card plan-preview-summary">
                       <h2>{projectPlan.loading ? "正在查询学习计划…" : projectPlan.error ? "计划查询暂未成功" : discovered ? "先看看你的学习计划" : "准备好资料，开始这段学习"}</h2>
                       <p>{projectPlan.error || projectPlan.data?.generation.message || (discovered ? "浏览完整安排，满意后点击开始学习。" : "添加资料后可在计划预览中查看生成状态。")}</p>
@@ -428,6 +445,8 @@ function Console({ user, token, onLogout }: { user: User; token: string; onLogou
                 onStarted={() => { setExampleScope(""); void projectPlan.refresh().then(() => navigate("overview")); loadTasks(); }} />
             : <p>请选择一个可用项目。</p>)}
           {view === "projects" && <ProjectsPage projects={projects} deletingProjectId={deletingProjectId} onDelete={deleteProject} onManageRequest={() => setMaterialManagerOpen(true)} onCreateRequest={() => setCreateProjectOpen(true)} onOpenMaterial={openMaterialModal} />}
+          {view === "projects" && selectedProject && planId && <button className="text-button" type="button"
+            disabled={deletingProjectId !== null} onClick={() => { setPlanId(""); navigate("overview"); }}>体验 Python 示例</button>}
         </div>
       </main>
       {createProjectOpen && <ProjectNameModal token={token} onClose={() => setCreateProjectOpen(false)} onCreated={async (project) => { setCreateProjectOpen(false); await loadProjects(); setProjectId(project.id); setMaterialProject(project); setNotice({ tone: "success", text: "项目已创建，请添加第一份资料" }); }} />}
