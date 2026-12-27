@@ -2,7 +2,7 @@ from datetime import datetime
 from typing import Annotated, Literal
 from uuid import UUID
 
-from pydantic import BaseModel, ConfigDict, StringConstraints
+from pydantic import AwareDatetime, BaseModel, ConfigDict, StringConstraints
 
 from app.schemas.today_task import TodayTaskResponse
 from app.schemas.evidence import EvidenceResponse
@@ -28,13 +28,17 @@ class TaskMessageCreate(BaseModel):
     ]
 
 
+class StopGeneration(EmptyAction):
+    started_at: AwareDatetime
+
+
 class TaskMessageResponse(BaseModel):
     id: int
     role: str
     content: str
     request_id: str | None
     reply_to_id: int | None
-    status: Literal["PENDING", "COMPLETE", "FAILED"]
+    status: Literal["PENDING", "COMPLETE", "FAILED", "STOPPED"]
     error_message: str | None
     created_at: datetime
     updated_at: datetime

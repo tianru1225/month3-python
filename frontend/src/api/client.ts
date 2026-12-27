@@ -197,12 +197,45 @@ export async function uploadMaterial(
   return body as MaterialUpload;
 }
 
-export async function* streamUserChat(
+export function streamUserChat(
   messages: ChatMessage[],
   token: string,
   signal: AbortSignal,
 ): AsyncGenerator<StreamEvent> {
-  const response = await fetch(apiBaseUrl + "/v1/user-chat/stream", {
+  return readStream<StreamEvent>("/v1/user-chat/stream", { messages }, token, signal);
+}
+
+export type TaskAttempt = { type: "started"; reply_id: number; started_at: string };
+type TaskEvent = StreamEvent | TaskAttempt | { type: "sync" };
+
+export async function streamTaskQuestion(
+  path: string, body: unknown, token: string, signal: AbortSignal,
+  onStart: (attempt: TaskAttempt) => void, onText: (text: string) => void,
+): Promise<void> {
+  let started = false;
+  let text = "";
+  for await (const event of readStream<TaskEvent>(path + "/stream", body, token, signal)) {
+    if (event.type === "sync" && !started) return;
+    if (event.type === "started" && !started && Number.isSafeInteger(event.reply_id)
+        && event.reply_id > 0 && typeof event.started_at === "string" && event.started_at) {
+      started = true;
+      onStart(event);
+    } else if (started && event.type === "text_delta" && typeof event.text === "string") {
+      text += event.text;
+      onText(text);
+    } else if (started && event.type === "done" && event.finish_reason === "stop" && text.trim()) {
+      return;
+    } else {
+      throw new Error("任务回答格式异常");
+    }
+  }
+  throw new Error("回答传输中断");
+}
+
+async function* readStream<T extends TaskEvent>(
+  path: string, payload: unknown, token: string, signal: AbortSignal,
+): AsyncGenerator<T> {
+  const response = await fetch(apiBaseUrl + path, {
     method: "POST",
     signal,
     headers: {
@@ -210,7 +243,7 @@ export async function* streamUserChat(
       "Content-Type": "application/json",
       Authorization: `Bearer ${token}`,
     },
-    body: JSON.stringify({ messages }),
+    body: JSON.stringify(payload),
   });
   if (!response.ok) {
     const body = await response.json().catch(() => undefined);
@@ -218,7 +251,7 @@ export async function* streamUserChat(
   }
   if (!response.body) throw new Error("服务端没有返回流式内容");
   const reader = response.body.getReader();
-  const decoder = new TextDecoder();
+  const decoder = new TextDecoder("utf-8", { fatal: true });
   let buffer = "";
   try {
     while (true) {
@@ -228,18 +261,19 @@ export async function* streamUserChat(
       buffer = lines.pop() || "";
       for (const line of lines) {
         if (!line.trim()) continue;
-        const event = JSON.parse(line) as StreamEvent;
+        const event = JSON.parse(line) as T;
         if (event.type === "error") throw new StreamEventError(event.code, event.message, event.retryable);
         yield event;
       }
       if (result.done) break;
     }
     if (buffer.trim()) {
-      const event = JSON.parse(buffer) as StreamEvent;
+      const event = JSON.parse(buffer) as T;
       if (event.type === "error") throw new StreamEventError(event.code, event.message, event.retryable);
       yield event;
     }
   } finally {
+    await reader.cancel().catch(() => undefined);
     reader.releaseLock();
   }
 }
