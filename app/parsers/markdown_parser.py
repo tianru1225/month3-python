@@ -1,4 +1,5 @@
 from dataclasses import dataclass
+from io import StringIO
 from typing import Any
 
 from markdown_it import MarkdownIt
@@ -19,17 +20,17 @@ class MarkdownParseError(ValueError):
         self.message = message
 
 
-def _line_offsets(text: str) -> list[int]:
+def _source_lines(text: str) -> tuple[list[str], list[int]]:
+    # Markdown 只认 CR、LF、CRLF。保留原换行长度，字符偏移始终指向原文。
+    lines: list[str] = []
     offsets: list[int] = []
     offset = 0
-    for line in text.splitlines(keepends=True):
-        offsets.append(offset)
-        offset += len(line)
-    return offsets
-
-
-def _line_values(text: str) -> list[str]:
-    return [line.rstrip("\r\n") for line in text.splitlines(keepends=True)]
+    with StringIO(text, newline="") as stream:
+        for line in stream:
+            lines.append(line.rstrip("\r\n"))
+            offsets.append(offset)
+            offset += len(line)
+    return lines, offsets
 
 
 def _source_block(
@@ -92,8 +93,7 @@ def parse_markdown(content: bytes) -> ParsedMarkdown:
             "material contains no text",
         )
 
-    lines = _line_values(text)
-    offsets = _line_offsets(text)
+    lines, offsets = _source_lines(text)
     tokens = MarkdownIt("default").parse(text)
     blocks: list[dict[str, Any]] = []
 
@@ -167,15 +167,23 @@ def parse_markdown(content: bytes) -> ParsedMarkdown:
                 )
             )
 
+    if not blocks:
+        raise MarkdownParseError(
+            "MATERIAL_NO_SOURCE_BLOCKS", "material contains no source blocks"
+        )
+
     blocks.sort(key=lambda block: block["line_start"])
+    ancestors: list[tuple[int, str]] = []
     section_path: list[str] = []
     headings: list[dict[str, Any]] = []
     for block in blocks:
         if block["type"] == "heading":
             level = block["level"]
             title = block["title"].strip()
-            section_path = section_path[: level - 1] + [title]
-            block["source"]["section_path"] = section_path.copy()
+            while ancestors and ancestors[-1][0] >= level:
+                ancestors.pop()
+            ancestors.append((level, title))
+            section_path = [name for _, name in ancestors]
             headings.append(
                 {
                     "line": block["line_start"],
@@ -184,8 +192,7 @@ def parse_markdown(content: bytes) -> ParsedMarkdown:
                     "section_path": section_path.copy(),
                 }
             )
-        else:
-            block["source"]["section_path"] = section_path.copy()
+        block["source"]["section_path"] = section_path.copy()
 
     return ParsedMarkdown(
         text=text,

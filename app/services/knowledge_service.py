@@ -1,11 +1,10 @@
-import json
 from pathlib import Path
-from typing import Any
 
 from fastapi import HTTPException, status
 from sqlalchemy.orm import Session
 
 from app.models.knowledge import KnowledgeNode
+from app.models.material import Material
 from app.repositories.knowledge_repository import create_edge
 from app.repositories.knowledge_repository import create_node
 from app.repositories.knowledge_repository import create_source
@@ -22,6 +21,7 @@ from app.schemas.knowledge import KnowledgeNodePrerequisiteResponse
 from app.schemas.knowledge import KnowledgeNodeResponse
 from app.schemas.knowledge import KnowledgeNodeSourceCreate
 from app.schemas.knowledge import KnowledgeNodeSourceResponse
+from app.services.material_gate import read_material_snapshot
 
 MATERIAL_STORAGE_DIR = Path("data/materials")
 
@@ -202,42 +202,27 @@ def delete_prerequisite_or_raise(
 
 
 def _source_block(
-    material: Any, payload: KnowledgeNodeSourceCreate
+    material: Material, payload: KnowledgeNodeSourceCreate
 ) -> str | None:
-    metadata = material.source_metadata or {}
-    relative_path = metadata.get("sources_path")
-    if not isinstance(relative_path, str):
+    snapshot = read_material_snapshot(material, storage_dir=MATERIAL_STORAGE_DIR)
+    if snapshot is None or payload.block_index >= len(snapshot.blocks):
         raise _error(
             "KNOWLEDGE_SOURCE_INVALID",
-            "source metadata is incomplete",
+            "source snapshot or block index is invalid",
             status.HTTP_422_UNPROCESSABLE_CONTENT,
         )
-    root = MATERIAL_STORAGE_DIR.resolve()
-    source_path = (MATERIAL_STORAGE_DIR / relative_path).resolve()
-    if root != source_path and root not in source_path.parents:
-        raise _error(
-            "KNOWLEDGE_SOURCE_INVALID",
-            "source path is invalid",
-            status.HTTP_422_UNPROCESSABLE_CONTENT,
-        )
-    try:
-        source_map = json.loads(source_path.read_text(encoding="utf-8"))
-        if source_map.get("material_id") != material.id:
-            raise ValueError("material mismatch")
-        block = source_map["blocks"][payload.block_index]
-        source = block["source"]
-        if (
-            source["line_start"] != payload.line_start
-            or source["line_end"] != payload.line_end
-            or source["section_path"] != payload.section_path
-        ):
-            raise ValueError("location mismatch")
-    except (OSError, IndexError, KeyError, TypeError, ValueError) as exc:
+    block = snapshot.blocks[payload.block_index]
+    source = block["source"]
+    if (
+        source["line_start"] != payload.line_start
+        or source["line_end"] != payload.line_end
+        or source["section_path"] != payload.section_path
+    ):
         raise _error(
             "KNOWLEDGE_SOURCE_INVALID",
             "source location does not match parsed Markdown",
             status.HTTP_422_UNPROCESSABLE_CONTENT,
-        ) from exc
+        )
 
     quote = payload.quote.strip() if payload.quote is not None else None
     if quote == "":

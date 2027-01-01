@@ -306,9 +306,14 @@ def process_material(db: Session, material: Material) -> None:
                 "MATERIAL_SOURCE_NOT_FOUND",
                 "material source file not found",
             )
-        document = parse_markdown(source_path.read_bytes())
+        raw = source_path.read_bytes()
+        document = parse_markdown(raw)
+        if sha256(raw).hexdigest() != material.content_hash:
+            raise MarkdownParseError(
+                "MATERIAL_SOURCE_CHANGED", "material differs from uploaded content"
+            )
         parsed_path.parent.mkdir(parents=True, exist_ok=True)
-        parsed_path.write_text(document.text, encoding="utf-8")
+        parsed_path.write_bytes(raw)
         source_metadata = {
             "kind": "markdown",
             "line_count": document.line_count,
@@ -317,15 +322,15 @@ def process_material(db: Session, material: Material) -> None:
         }
         source_map = {
             "material_id": material.id,
+            "content_hash": material.content_hash,
             "normalized_format": MaterialFormat.MARKDOWN.value,
             "parser_name": _PARSER_NAME,
             "parser_version": _PARSER_VERSION,
             "blocks": document.blocks,
         }
-        sources_path.write_text(
-            json.dumps(source_map, ensure_ascii=False),
-            encoding="utf-8",
-        )
+        source_bytes = json.dumps(source_map, ensure_ascii=False).encode("utf-8")
+        sources_path.write_bytes(source_bytes)
+        source_metadata["sources_hash"] = sha256(source_bytes).hexdigest()
         mark_material_ready(
             db,
             material,

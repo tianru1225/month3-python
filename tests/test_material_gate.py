@@ -1,4 +1,5 @@
 import json
+from hashlib import sha256
 
 import pytest
 from fastapi import HTTPException
@@ -8,7 +9,10 @@ from app.models.material import Material, MaterialFormat
 from app.models.material import ParseStatus
 from app.models.project_material import ProjectMaterialBinding
 from app.models.user import User
-from app.services.material_gate import require_ready_materials_or_raise
+from app.parsers.markdown_parser import parse_markdown
+from app.services.material_gate import read_material_snapshot, require_ready_materials_or_raise
+
+CONTENT = b"# Ready\n\n### A\n\n### B\n\ncontent\n"
 
 
 def _create_user(db_session, username: str) -> User:
@@ -40,8 +44,8 @@ def _create_ready_version(
         original_filename="guide.md",
         normalized_format=MaterialFormat.MARKDOWN.value,
         mime_type="text/markdown",
-        size_bytes=20,
-        content_hash="a" * 64,
+        size_bytes=len(CONTENT),
+        content_hash=sha256(CONTENT).hexdigest(),
         storage_object_key=f"{user_id}/source.md",
         parse_status=parse_status,
     )
@@ -66,13 +70,13 @@ def _bind(db_session, project_id: int, material_id: int) -> None:
 def _write_ready_output(storage_dir, version: Material) -> None:
     parsed_path = storage_dir / version.parsed_content_location
     parsed_path.parent.mkdir(parents=True, exist_ok=True)
-    parsed_path.write_text("# Ready\n\ncontent\n", encoding="utf-8")
+    parsed_path.write_bytes(CONTENT)
     parsed_path.with_suffix(".sources.json").write_text(
         json.dumps(
             {
                 "material_id": version.id,
                 "normalized_format": MaterialFormat.MARKDOWN.value,
-                "blocks": [],
+                "blocks": parse_markdown(CONTENT).blocks,
             }
         ),
         encoding="utf-8",
@@ -169,6 +173,8 @@ def test_non_ready_status_is_rejected(
         "bad_source",
         "wrong_version",
         "wrong_format",
+        "empty_blocks",
+        "wrong_offset",
     ],
 )
 def test_invalid_ready_output_is_rejected(
@@ -183,34 +189,48 @@ def test_invalid_ready_output_is_rejected(
     db_session.commit()
 
     parsed_path = tmp_path / version.parsed_content_location
-    parsed_path.parent.mkdir(parents=True, exist_ok=True)
-    if output_kind != "missing":
-        parsed_path.write_text(
-            "  \n" if output_kind == "empty" else "# Ready\n",
-            encoding="utf-8",
-        )
-
-    source_map = {
-        "material_id": version.id,
-        "normalized_format": MaterialFormat.MARKDOWN.value,
-        "blocks": [],
-    }
-    if output_kind == "wrong_version":
+    _write_ready_output(tmp_path, version)
+    sources = parsed_path.with_suffix(".sources.json")
+    source_map = json.loads(sources.read_bytes())
+    if output_kind == "missing":
+        parsed_path.unlink()
+    elif output_kind == "missing_source":
+        sources.unlink()
+    elif output_kind == "empty":
+        parsed_path.write_bytes(b"  \n")
+    elif output_kind == "bad_source":
+        sources.write_bytes(b"{not-json}")
+    elif output_kind == "wrong_version":
         source_map["material_id"] = version.id + 1
-    if output_kind == "wrong_format":
+    elif output_kind == "wrong_format":
         source_map["normalized_format"] = "txt"
-    if output_kind not in {"missing", "missing_source", "bad_source"}:
-        parsed_path.with_suffix(".sources.json").write_text(
-            json.dumps(source_map),
-            encoding="utf-8",
-        )
-    if output_kind == "bad_source":
-        parsed_path.with_suffix(".sources.json").write_text(
-            "{not-json}",
-            encoding="utf-8",
-        )
+    elif output_kind == "empty_blocks":
+        source_map["blocks"] = []
+    elif output_kind == "wrong_offset":
+        source_map["blocks"][0]["char_end"] += 1
+    if output_kind in {"wrong_version", "wrong_format", "empty_blocks", "wrong_offset"}:
+        sources.write_text(json.dumps(source_map), encoding="utf-8")
 
     _assert_ready_required(db_session, project.id, user.id, tmp_path)
+
+
+def test_legacy_snapshot_corrects_skipped_levels_without_rewriting(db_session, tmp_path):
+    user = _create_user(db_session, "gate-legacy")
+    material = _create_ready_version(db_session, user.id)
+    _write_ready_output(tmp_path, material)
+    path = tmp_path / material.source_metadata["sources_path"]
+    legacy = json.loads(path.read_bytes())
+    for block in legacy["blocks"][-2:]:
+        block["source"]["section_path"] = ["Ready", "A", "B"]
+    original = json.dumps(legacy).encode()
+    path.write_bytes(original)
+
+    snapshot = read_material_snapshot(material, storage_dir=tmp_path)
+    assert snapshot is not None
+    assert snapshot.content_hash == sha256(CONTENT).hexdigest()
+    assert snapshot.blocks[-1]["source"]["section_path"] == ["Ready", "B"]
+    assert path.read_bytes() == original
+    assert "sources_hash" not in material.source_metadata
 
 
 def test_gate_enforces_project_and_material_owner(db_session, tmp_path) -> None:

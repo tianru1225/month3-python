@@ -1,4 +1,5 @@
 import json
+from hashlib import sha256
 
 import pytest
 from sqlalchemy import select
@@ -6,6 +7,7 @@ from sqlalchemy import select
 from app.models.learning_project import LearningProject
 from app.models.material import Material, ParseStatus
 from app.models.project_material import ProjectMaterialBinding
+from app.parsers.markdown_parser import parse_markdown
 from app.services import knowledge_service
 
 
@@ -177,25 +179,22 @@ def test_self_and_cross_project_edges_are_rejected(client, db_session) -> None:
 
 
 def _ready_source(db_session, project_id: int, user_id: int, tmp_path):
+    raw = b"# Foundations\n\nMarkdown graph\n"
     version = Material(
         user_id=user_id, name="source",
         original_filename="guide.md",
         normalized_format="markdown",
         mime_type="text/markdown",
-        size_bytes=30,
-        content_hash="d" * 64,
+        size_bytes=len(raw),
+        content_hash=sha256(raw).hexdigest(),
         storage_object_key=f"{user_id}/guide.md",
         parser_name="markdown-token-parser",
         parser_version="markdown-it-py-3.0.0",
         parse_status=ParseStatus.READY.value,
-        source_metadata={
-            "kind": "markdown",
-            "line_count": 3,
-            "sources_path": "parsed/PENDING.sources.json",
-        },
     )
     db_session.add(version)
     db_session.flush()
+    version.parsed_content_location = f"parsed/{version.id}/{version.id}.md"
     version.source_metadata = {
         "kind": "markdown",
         "line_count": 3,
@@ -214,20 +213,13 @@ def _ready_source(db_session, project_id: int, user_id: int, tmp_path):
         / f"{version.id}.sources.json"
     )
     source_path.parent.mkdir(parents=True)
+    (tmp_path / "materials" / version.parsed_content_location).write_bytes(raw)
     source_path.write_text(
         json.dumps(
             {
                 "material_id": version.id,
-                "blocks": [
-                    {
-                        "text": "# Foundations\n\nMarkdown graph\n",
-                        "source": {
-                            "line_start": 1,
-                            "line_end": 3,
-                            "section_path": ["Foundations"],
-                        },
-                    }
-                ],
+                "normalized_format": "markdown",
+                "blocks": parse_markdown(raw).blocks,
             }
         ),
         encoding="utf-8",
@@ -249,8 +241,8 @@ def test_source_requires_real_ready_binding_and_location(
         headers=headers,
         json={
             "material_id": version.id,
-            "block_index": 0,
-            "line_start": 1,
+            "block_index": 1,
+            "line_start": 3,
             "line_end": 3,
             "section_path": ["Foundations"],
             "quote": "Markdown graph",
@@ -298,7 +290,7 @@ def test_knowledge_routes_require_bearer(client) -> None:
     assert response.json()["detail"]["code"] == "AUTH_REQUIRED"
 
 
-@pytest.mark.parametrize("invalid_part", ["quote", "location"])
+@pytest.mark.parametrize("invalid_part", ["quote", "location", "changed_body"])
 def test_bound_ready_source_still_validates_original_text(
     client, db_session, tmp_path, invalid_part
 ) -> None:
@@ -309,14 +301,18 @@ def test_bound_ready_source_still_validates_original_text(
     material = _ready_source(db_session, project.id, user_id, tmp_path)
     payload = {
         "material_id": material.id,
-        "block_index": 0,
-        "line_start": 1,
+        "block_index": 1,
+        "line_start": 3,
         "line_end": 3,
         "section_path": ["Foundations"],
         "quote": "Markdown graph",
     }
     if invalid_part == "quote":
         payload["quote"] = "Not present in this material"
+    elif invalid_part == "changed_body":
+        (tmp_path / "materials" / material.parsed_content_location).write_bytes(
+            b"# Foundations\n\nMarkdown graph has changed\n"
+        )
     else:
         payload["line_end"] = 99
     response = client.post(
